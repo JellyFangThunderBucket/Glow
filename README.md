@@ -2,7 +2,9 @@
 
 Glow brings Francesco De Stefano’s MobiDevTools panels to Safari on iPhone. It includes Console, Elements, Sources, Network, Application, Performance, Device, Guide, Pharos, and the React, Vue, Angular, and State inspectors.
 
-## Install the 4.5.3 userscript on iPhone
+<a id="install-the-453-userscript-on-iphone"></a>
+
+## Install the userscript on iPhone
 
 1. Install [Userscripts from the App Store](https://apps.apple.com/app/userscripts/id1463298887), open it to set up its scripts folder, and enable it under **Settings → Apps → Safari → Extensions**.
 2. In Safari, open the [standalone Glow.user.js](https://raw.githubusercontent.com/JellyFangThunderBucket/Glow/main/Glow.user.js). Tap **Userscripts** in Safari’s page menu and select the install prompt. If the prompt is absent, save the file as `Glow.user.js` in your Userscripts folder in Files.
@@ -10,6 +12,7 @@ Glow brings Francesco De Stefano’s MobiDevTools panels to Safari on iPhone. It
 
 The userscript contains its own code and styles. Installation uses the Userscripts Safari extension and requires no Glow app, Mac, build, certificate, or profile.
 
+- [4.5.4 resize update and test results](docs/Glow-4.5.4-Release-Notes.md)
 - [4.5.3 changelog, test results, and Safari limits](docs/Glow-4.5.3-Release-Notes.md)
 - [Feature inventory](docs/FEATURE-INVENTORY.md)
 - [Userscript source and development checks](userscript/README.md)

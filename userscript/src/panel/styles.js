@@ -44,16 +44,17 @@
   /* ── resize handle ── */
   #mdt-handle {
     height:${IS_MOBILE ? "28px" : "10px"}; background:var(--bg1); cursor:ns-resize; flex-shrink:0;
-    touch-action:none; user-select:none; -webkit-user-select:none; -webkit-tap-highlight-color:transparent;
+    touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent;
     border-bottom:1px solid var(--bdr); display:flex; align-items:center; justify-content:center;
   }
   #mdt-handle::before {
     content:''; display:block; width:${IS_MOBILE ? "64px" : "36px"}; height:${IS_MOBILE ? "5px" : "3px"};
     background:var(--dim); border-radius:3px; transition:background .15s, width .15s;
   }
-  #mdt-handle:hover::before, #mdt-root.mdt-resizing #mdt-handle::before { background:var(--acc); width:${IS_MOBILE ? "80px" : "48px"}; }
+  #mdt-handle:hover::before, #mdt-root.mdt-grabbing #mdt-handle::before { background:var(--acc); width:${IS_MOBILE ? "80px" : "48px"}; }
   /* while dragging only the compositor works: no hit-testing, no hover, no smooth scroll */
-  #mdt-root.mdt-resizing { will-change:transform; }
+  #mdt-root.mdt-height-transition { transition:height .16s ease-out; }
+  #mdt-root.mdt-resizing { will-change:transform; transition:none; }
   #mdt-root.mdt-resizing #mdt-panels { pointer-events:none; }
 
   /* ── top tabs ── */
@@ -1679,7 +1680,7 @@
     #mdt-root select { font-size:16px; }
     #mdt-root.glow-keyboard #mdt-repl-ed { max-height:min(80px, 30dvh); }
     @media (orientation:landscape) and (max-height:560px) {
-      #mdt-handle { height:21px; }
+      #mdt-handle { height:26px; }
       #mdt-root:not(.mdt-picking) { height:68dvh; }
       #mdt-con-settings { max-height:48%; }
       .mdt-tabm-row { min-height:40px; }

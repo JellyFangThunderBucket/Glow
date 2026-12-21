@@ -1,7 +1,7 @@
 /* Glow panel, adapted from MobiDevTools 4.5.2 (MIT). */
 (function () {
   "use strict";
-  const MDT_VERSION = "4.5.3";
+  const MDT_VERSION = "4.5.4";
   const PANEL_T0 = Date.now();
 
   /* ═══════════════════════════════════════════════════════════
@@ -1139,85 +1139,173 @@ domSide.appendChild(listenersBody);
   SHADOW.appendChild(root);
   attachHost();
 
-  /* ═══════════════════════════════════════════════════════════
-     RESIZE DRAG — optimized for Firefox Mobile touch
-  ═══════════════════════════════════════════════════════════ */
-  /* The drag never re-lays-out anything: at pointerdown the panel is given its
-     maximum height once, and while the finger moves it is only translated
-     (compositor work, smooth even on old phones). The real height is applied
-     once, on release. Double-tap toggles between half and almost full screen. */
-  let dg = null, _dgRaf = 0, _lastTap = null;
-  const minH = () => Math.min(IS_MOBILE ? 200 : 180, Math.round(maxH() * 0.84));
-  const maxH = () => Math.round((window.visualViewport?.height || window.innerHeight) * 0.94);
-  function setPanelHeight(h, animate) {
-    h = Math.round(Math.min(maxH(), Math.max(minH(), h)));
-    if (animate) root.style.transition = "height .18s ease-out";
-    root.style.height = h + "px";
-    handle.setAttribute("aria-valuenow", String(h));
-    handle.setAttribute("aria-valuemin", String(minH()));
-    handle.setAttribute("aria-valuemax", String(maxH()));
-    if (visible) applyBodyPadding();
-    SET.panelHeight = h; saveSettings();
-    if (animate) setTimeout(function () { root.style.transition = ""; if (visible) applyBodyPadding(); }, 220);
+  /* Resize only the panel. The document spacer is updated once on release. */
+  let resizeGesture = null;
+  let resizeFrame = 0;
+  let resizeSettleFrame = 0;
+  let heightTransitionTimer;
+  let lastHandleTap = null;
+  const maxH = () => Math.floor((window.visualViewport?.height || window.innerHeight) * 0.94);
+  const minH = (maximum = maxH()) => Math.min(IS_MOBILE ? 200 : 180, Math.floor(maximum * 0.84));
+  const clampHeight = (height, maximum = maxH()) => Math.round(Math.max(minH(maximum), Math.min(maximum, height)));
+
+  function setPanelHeight(height, animate = false) {
+    const maximum = maxH();
+    const size = clampHeight(height, maximum);
+    clearTimeout(heightTransitionTimer);
+    root.classList.toggle("mdt-height-transition", animate);
+    root.style.height = size + "px";
+    handle.setAttribute("aria-valuenow", String(size));
+    handle.setAttribute("aria-valuemin", String(minH(maximum)));
+    handle.setAttribute("aria-valuemax", String(maximum));
+    if (visible) applyBodyPadding(size);
+    SET.panelHeight = size;
+    saveSettings();
+    if (animate) {
+      heightTransitionTimer = setTimeout(() => root.classList.remove("mdt-height-transition"), 180);
+    }
   }
+
+  function beginResize(kind, id, x, y) {
+    if (resizeGesture || !visible) return false;
+    cancelAnimationFrame(resizeSettleFrame);
+    const start = root.offsetHeight;
+    const inlineHeight = root.style.height;
+    if (root.classList.contains("mdt-height-transition")) {
+      clearTimeout(heightTransitionTimer);
+      root.classList.remove("mdt-height-transition");
+      root.style.height = start + "px";
+    }
+    resizeGesture = {
+      kind, id, x, y, start, inlineHeight, target: start, maximum: maxH(),
+      began: performance.now(), moved: false, travelled: false,
+    };
+    root.classList.add("mdt-grabbing");
+    return true;
+  }
+
+  function moveResize(x, y) {
+    const gesture = resizeGesture;
+    const delta = gesture.y - y;
+    gesture.travelled ||= Math.hypot(x - gesture.x, delta) > 7;
+    if (!gesture.moved && Math.abs(delta) < 4) return;
+    gesture.moved = true;
+    gesture.target = clampHeight(gesture.start + delta, gesture.maximum);
+    if (resizeFrame) return;
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = 0;
+      if (resizeGesture !== gesture) return;
+      // Set the preview height and translation together so the grip never
+      // flashes at the full-height position while the first move is processed.
+      root.classList.add("mdt-resizing");
+      root.style.height = gesture.maximum + "px";
+      root.style.transform = "translateY(" + (gesture.maximum - gesture.target) + "px)";
+    });
+  }
+
+  function endResize(cancelled = false) {
+    const gesture = resizeGesture;
+    if (!gesture) return;
+    resizeGesture = null;
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = 0;
+    root.classList.remove("mdt-grabbing");
+
+    if (gesture.moved) {
+      lastHandleTap = null;
+      root.style.removeProperty("transform");
+      if (cancelled) root.style.height = gesture.inlineHeight;
+      else setPanelHeight(gesture.target);
+      resizeSettleFrame = requestAnimationFrame(() => {
+        resizeSettleFrame = requestAnimationFrame(() => root.classList.remove("mdt-resizing"));
+      });
+    } else {
+      root.classList.remove("mdt-resizing");
+      root.style.height = gesture.inlineHeight;
+      const time = performance.now();
+      if (cancelled || gesture.travelled || time - gesture.began > 330) lastHandleTap = null;
+      else if (lastHandleTap?.kind === gesture.kind && time - lastHandleTap.time < 330 &&
+          Math.hypot(lastHandleTap.x - gesture.x, lastHandleTap.y - gesture.y) < 24) {
+        lastHandleTap = null;
+        const maximum = maxH();
+        setPanelHeight(gesture.start < maximum * 0.8 ? maximum : maximum * 0.55, true);
+      } else lastHandleTap = { kind: gesture.kind, x: gesture.x, y: gesture.y, time };
+    }
+    syncKeyboard();
+  }
+
   handle.tabIndex = 0;
   handle.setAttribute("role", "separator");
   handle.setAttribute("aria-label", "Resize Glow");
   handle.setAttribute("aria-orientation", "horizontal");
-  handle.addEventListener("pointerdown", function (e) {
-    if (!e.isPrimary || e.button !== 0 || dg) return;
-    e.preventDefault();
-    const start = root.offsetHeight;
-    dg = { x: e.clientX, y: e.clientY, start, top: maxH(), target: start, id: e.pointerId, moved: false };
-    try { handle.setPointerCapture(e.pointerId); } catch { dg = null; }
-  });
-  handle.addEventListener("pointermove", function (e) {
-    if (!dg || e.pointerId !== dg.id) return;
-    const dy = dg.y - e.clientY;
-    if (!dg.moved && Math.abs(dy) < 6) return;
-    e.preventDefault();
-    if (!dg.moved) {
-      dg.moved = true;
-      root.classList.add("mdt-resizing");
-      root.style.transition = "none";
-      root.style.height = dg.top + "px";
-    }
-    dg.target = Math.min(dg.top, Math.max(minH(), dg.start + dy));
-    if (_dgRaf) return;
-    _dgRaf = requestAnimationFrame(() => {
-      _dgRaf = 0;
-      if (dg) root.style.transform = "translateY(" + (dg.top - dg.target) + "px)";
-    });
-  });
-  function endDrag(event, cancelled = false) {
-    if (!dg || (event && event.pointerId !== dg.id)) return;
-    const drag = dg;
-    dg = null;
-    if (_dgRaf) cancelAnimationFrame(_dgRaf);
-    _dgRaf = 0;
-    if (drag.moved) {
-      _lastTap = null;
-      root.classList.remove("mdt-resizing");
-      root.style.transform = "";
-      setPanelHeight(cancelled ? drag.start : drag.target, false);
-      requestAnimationFrame(() => { if (!dg) root.style.transition = ""; });
+
+  // Safari's scrolling pipeline can start before a pointermove reaches this
+  // shadow tree. Cancel native touch scrolling at the handle, from touchstart.
+  // TouchEvents keep their original target even as the handle moves.
+  const hasTouchEvents = typeof window.TouchEvent === "function";
+  const activeTouch = event => resizeGesture?.kind === "touch" &&
+    Array.from(event.changedTouches).find(touch => touch.identifier === resizeGesture.id);
+  handle.addEventListener("touchstart", event => {
+    if (resizeGesture?.kind === "touch" && event.touches.length > 1) {
+      endResize(true);
       return;
     }
-    if (cancelled) { _lastTap = null; return; }
-    const now = performance.now();
-    if (_lastTap && now - _lastTap.t < 330 && Math.hypot(_lastTap.x - drag.x, _lastTap.y - drag.y) < 24) {
-      _lastTap = null;
-      setPanelHeight(drag.start < maxH() * 0.8 ? maxH() : Math.round(maxH() * 0.55), true);
-    } else _lastTap = { t: now, x: drag.x, y: drag.y };
+    if (event.touches.length !== 1 || !event.cancelable) return;
+    const point = event.touches[0];
+    if (beginResize("touch", point.identifier, point.clientX, point.clientY)) event.preventDefault();
+  }, { passive: false });
+  handle.addEventListener("touchmove", event => {
+    const point = activeTouch(event);
+    if (!point) return;
+    if (!event.cancelable || event.touches.length !== 1) {
+      endResize(true);
+      return;
+    }
+    event.preventDefault();
+    moveResize(point.clientX, point.clientY);
+  }, { passive: false });
+  handle.addEventListener("touchend", event => {
+    const point = activeTouch(event);
+    if (!point) return;
+    if (event.cancelable) event.preventDefault();
+    moveResize(point.clientX, point.clientY);
+    endResize();
+  }, { passive: false });
+  handle.addEventListener("touchcancel", event => {
+    if (activeTouch(event)) endResize(true);
+  }, { passive: true });
+
+  const activePointer = event => resizeGesture?.kind === "pointer" && event.pointerId === resizeGesture.id;
+  handle.addEventListener("pointerdown", event => {
+    if (!event.isPrimary || event.button !== 0 || (hasTouchEvents && event.pointerType === "touch")) return;
+    if (!beginResize("pointer", event.pointerId, event.clientX, event.clientY)) return;
+    try { handle.setPointerCapture(event.pointerId); }
+    catch { endResize(true); return; }
+    event.preventDefault();
+  });
+  handle.addEventListener("pointermove", event => {
+    if (activePointer(event)) moveResize(event.clientX, event.clientY);
+  });
+  handle.addEventListener("pointerup", event => {
+    if (!activePointer(event)) return;
+    moveResize(event.clientX, event.clientY);
+    endResize();
+  });
+  for (const eventName of ["pointercancel", "lostpointercapture"]) {
+    handle.addEventListener(eventName, event => { if (activePointer(event)) endResize(true); });
   }
-  handle.addEventListener("pointerup", event => endDrag(event));
-  handle.addEventListener("pointercancel", event => endDrag(event, true));
-  handle.addEventListener("lostpointercapture", event => endDrag(event, true));
+  for (const eventName of ["blur", "pagehide"]) {
+    window.addEventListener(eventName, () => endResize(true));
+  }
   handle.addEventListener("keydown", event => {
+    if (resizeGesture) {
+      if (event.key === "Escape") { event.preventDefault(); endResize(true); }
+      return;
+    }
     const size = { ArrowUp: root.offsetHeight + 24, ArrowDown: root.offsetHeight - 24, Home: minH(), End: maxH() }[event.key];
     if (size == null) return;
     event.preventDefault();
-    setPanelHeight(size, false);
+    setPanelHeight(size);
   });
   handle.title = "Drag to resize · double-tap to maximize / restore";
 
@@ -1252,7 +1340,7 @@ domSide.appendChild(listenersBody);
     const wasVisible = visible;
     visible = false;
     if (inspecting) cancelPick();
-    if (dg) endDrag(null, true);
+    endResize(true);
     closeTabMenu();
     activeDismiss?.();
     const focused = SHADOW.activeElement;
@@ -1267,19 +1355,59 @@ domSide.appendChild(listenersBody);
     removeBodyPadding();
     void glowRuntime.send({ action: "panelStateChanged", visible: false });
   }
-  // A separate spacer leaves the page’s ::after and inline styles intact.
+  // The spacer lets the user scroll the page's last content above Glow.
+  // Keep any part of it that is supporting the current page scroll position.
   let spacer = null;
-  function removeBodyPadding() { spacer?.remove(); }
-  function applyBodyPadding() {
+  let spacerHeight = 0;
+  let desiredSpacerHeight = 0;
+  let spacerFrame = 0;
+  let waitingToShrinkSpacer = false;
+  function fitPageSpacer() {
+    if (!spacer?.isConnected) return;
+    let height = desiredSpacerHeight;
+    const scroller = document.scrollingElement;
+    if (scroller && spacerHeight > height) {
+      const available = Math.max(0, scroller.scrollHeight - scroller.clientHeight - Math.max(0, scroller.scrollTop));
+      height = Math.max(height, Math.ceil(spacerHeight - available));
+    }
+    if (height !== spacerHeight) {
+      spacerHeight = height;
+      spacer.style.setProperty("height", height + "px", "important");
+    }
+    const deferred = height > desiredSpacerHeight;
+    if (deferred !== waitingToShrinkSpacer) {
+      waitingToShrinkSpacer = deferred;
+      if (deferred) window.addEventListener("scroll", scheduleSpacerShrink, { passive: true });
+      else window.removeEventListener("scroll", scheduleSpacerShrink);
+    }
+  }
+  function scheduleSpacerShrink() {
+    if (spacerFrame || resizeGesture) return;
+    spacerFrame = requestAnimationFrame(() => {
+      spacerFrame = 0;
+      if (!resizeGesture) fitPageSpacer();
+    });
+  }
+  function removeBodyPadding() {
+    window.removeEventListener("scroll", scheduleSpacerShrink);
+    cancelAnimationFrame(spacerFrame);
+    spacerFrame = 0;
+    waitingToShrinkSpacer = false;
+    spacer?.remove();
+    spacerHeight = 0;
+  }
+  function applyBodyPadding(height = root.offsetHeight) {
     if (!spacer) {
       spacer = document.createElement("glow-page-spacer");
       spacer.setAttribute("aria-hidden", "true");
       for (const [property, value] of Object.entries({
         all: "initial", display: "block", width: "0", "pointer-events": "none", visibility: "hidden",
+        "overflow-anchor": "none",
       })) spacer.style.setProperty(property, value, "important");
     }
     if (!spacer.isConnected) document.documentElement.append(spacer);
-    spacer.style.setProperty("height", root.offsetHeight + "px", "important");
+    desiredSpacerHeight = height;
+    fitPageSpacer();
   }
 
 function togglePanel() { visible ? hidePanel() : showPanel(); }
@@ -2564,6 +2692,7 @@ function closeDevTools(silent) {
     if (!IS_MOBILE || viewportFrame) return;
     viewportFrame = requestAnimationFrame(() => {
       viewportFrame = 0;
+      if (resizeGesture) return;
       const vv = window.visualViewport;
       if (!vv || Math.abs(vv.scale - 1) > 0.025) return;
       const focused = SHADOW.activeElement?.matches("input, textarea, [contenteditable=true]");

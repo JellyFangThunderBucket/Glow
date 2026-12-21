@@ -201,6 +201,91 @@ try {
     await page.setViewportSize({ width: 440, height: 956 });
   });
 
+  await scenario("Resize owns its touch sequence and keeps the page anchored at the bottom", async () => {
+    const fixture = await setup();
+    const resizePage = fixture.page;
+    await launch(resizePage);
+    try {
+      await resizePage.evaluate(() => {
+        // Make the document scrollable independently of the panel.
+        document.querySelector("main").style.minHeight = "5000px";
+        glowPanel.querySelector("#mdt-handle").dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
+        window.scrollTo(0, document.documentElement.scrollHeight);
+      });
+
+      const result = await resizePage.evaluate(async () => {
+        const handle = glowPanel.querySelector("#mdt-handle");
+        const panel = glowPanel.querySelector("#mdt-root");
+        const spacer = document.querySelector("glow-page-spacer");
+        const handleRect = handle.getBoundingClientRect();
+        const y = handleRect.y + handleRect.height / 2;
+        const x = handleRect.x + handleRect.width / 2;
+        const before = { scroll: window.scrollY, height: panel.offsetHeight, spacer: spacer.offsetHeight };
+        function touch(type, clientY, active) {
+          const touch = { identifier: 5, clientX: x, clientY };
+          const event = new Event(type, { cancelable: true, bubbles: true, composed: true });
+          Object.defineProperties(event, {
+            touches: { value: active ? [touch] : [] },
+            changedTouches: { value: [touch] },
+          });
+          handle.dispatchEvent(event);
+          return event.defaultPrevented;
+        }
+        const startCancelled = touch("touchstart", y, true);
+        const moveCancelled = touch("touchmove", y + 160, true);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const during = { top: handle.getBoundingClientRect().top, scroll: window.scrollY, spacer: spacer.offsetHeight };
+        touch("touchend", y + 160, false);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const after = { scroll: window.scrollY, height: panel.offsetHeight, spacer: spacer.offsetHeight };
+
+        // Once the page scrolls up naturally, previously reserved space can shrink.
+        window.scrollTo(0, 300);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return { before, after, during, startCancelled, moveCancelled,
+          top: handleRect.top, remainingSpacer: spacer.offsetHeight, finalScroll: window.scrollY };
+      });
+      assert.ok(result.before.scroll > 3000);
+      assert.equal(result.startCancelled, true);
+      assert.equal(result.moveCancelled, true);
+      assert.ok(result.during.top > result.top + 120, JSON.stringify(result));
+      assert.equal(result.during.scroll, result.before.scroll);
+      assert.equal(result.during.spacer, result.before.spacer);
+      assert.equal(result.after.scroll, result.before.scroll);
+      assert.equal(result.after.height, result.before.height - 160);
+      assert.equal(result.after.spacer, result.before.spacer);
+      assert.equal(result.finalScroll, 300);
+      assert.equal(result.remainingSpacer, result.after.height);
+      if (engine === "chromium") {
+        const gesture = await resizePage.context().newCDPSession(resizePage);
+        const touch = (type, points = []) => gesture.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+        try {
+          const handleStart = await resizePage.evaluate(() => {
+            const rect = glowPanel.querySelector("#mdt-handle").getBoundingClientRect();
+            return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+          });
+          await touch("touchStart", [handleStart]);
+          await touch("touchMove", [{ x: handleStart.x, y: handleStart.y + 90 }]);
+          await touch("touchEnd");
+          await resizePage.waitForFunction(height => glowPanel.querySelector("#mdt-root").offsetHeight < height - 60, result.after.height);
+          assert.equal(await resizePage.evaluate(() => window.scrollY), 300);
+
+          // The next swipe starts on the web page, above the resize control.
+          await touch("touchStart", [{ x: 120, y: 210 }]);
+          await touch("touchMove", [{ x: 120, y: 160 }]);
+          await touch("touchMove", [{ x: 120, y: 70 }]);
+          await touch("touchEnd");
+          await resizePage.waitForFunction(() => window.scrollY > 350);
+        } finally {
+          await gesture.detach();
+        }
+      }
+      assert.deepEqual(fixture.errors, []);
+    } finally {
+      await resizePage.close();
+    }
+  });
+
   await scenario("Console REPL, top-level await, filters, settings, error explanation, and preservation", async () => {
     await u.tab("console");
     await u.run("let glowFixture = 40");
