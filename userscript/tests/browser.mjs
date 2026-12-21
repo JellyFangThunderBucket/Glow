@@ -1,0 +1,449 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+
+const { chromium, webkit } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
+const glow = await readFile(new URL(process.env.GLOW_SCRIPT || "../../Glow.user.js", import.meta.url), "utf8");
+const engine = process.env.GLOW_ENGINE === "webkit" ? "webkit" : "chromium";
+const browser = engine === "webkit" ? await webkit.launch() :
+  await chromium.launch({ executablePath: process.env.CHROMIUM });
+
+const appCode = `
+console.info("fixture startup");
+const component = document.querySelector("#react");
+const root = { tag: 3, memoizedState: {}, child: { tag: 0, type: function FixtureReact(){}, memoizedProps: { label: "react prop" } } };
+root.child.return = root;
+root.stateNode = { current: root, containerInfo: component };
+component.__reactContainer$fixture = root;
+const vueTarget = document.querySelector("#vue");
+const vm = { $el: vueTarget, $options: { name: "FixtureVue" }, $data: { label: "vue prop" }, $children: [], $props: {} };
+vm.$root = vm;
+vueTarget.__vue__ = vm;
+window.connectState = function () {
+  if (window.store) return;
+  window.store = window.__REDUX_DEVTOOLS_EXTENSION__.connect({ name: "Fixture counter" });
+  store.init({ counter: 0 });
+};
+if (window.__REDUX_DEVTOOLS_EXTENSION__) connectState();
+window.nativeClicks = 0;
+document.querySelector("#target").addEventListener("click", () => window.nativeClicks++);
+localStorage.setItem("fixture", JSON.stringify({ value: "local sample" }));
+localStorage.setItem("accessToken", "private-storage");
+document.cookie = "fixtureCookie=private-cookie; path=/";
+window.idbReady = new Promise((resolve, reject) => {
+  const open = indexedDB.open("Glow fixture", 1);
+  open.onupgradeneeded = () => open.result.createObjectStore("records");
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const db = open.result;
+    const tx = db.transaction("records", "readwrite");
+    tx.objectStore("records").put({ greeting: "indexed sample" }, "entry");
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error); };
+  };
+});
+`;
+const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Glow engineering fixture</title><link rel="stylesheet" href="/fixture.css"><link rel="manifest" href="/manifest.json">
+<script src="/Glow.user.js"></script><main><h1>Glow fixture</h1><button id="target">Inspect me</button><section id="react"></section>
+<section id="vue" data-v-app></section><fixture-angular ng-version="19.0"><fixture-child _nghost-fix></fixture-child></fixture-angular>
+<section id="wide">${Array.from({ length: 2200 }, (_, i) => "<span id='child-" + i + "'>Item " + i + "</span>").join("")}</section>
+</main><script src="/app.js"></script>`;
+
+async function setup(url = "https://glow.test/normal") {
+  const page = await browser.newPage({
+    viewport: { width: 440, height: 956 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true, reducedMotion: "reduce",
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1",
+  });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.setDefaultTimeout(9000);
+  await page.addInitScript(() => {
+    window.originals = {
+      fetch, xhrOpen: XMLHttpRequest.prototype.open, socket: WebSocket,
+      write: console.warn, listen: EventTarget.prototype.addEventListener, push: history.pushState,
+    };
+    const attach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (options) {
+      const root = attach.call(this, options);
+      if (this.localName === "mobidevtools-host") window.glowPanel = root;
+      if (this.localName === "glow-userscript-launcher") window.glowLauncher = root;
+      return root;
+    };
+  });
+  await page.route("https://glow.test/**", async route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path === "/Glow.user.js") return route.fulfill({ body: glow, contentType: "text/javascript" });
+    if (path === "/fixture.css") return route.fulfill({ body: "#target { color: blue; display: flex }", contentType: "text/css" });
+    if (path === "/app.js") return route.fulfill({ body: appCode, contentType: "text/javascript" });
+    if (path === "/manifest.json") return route.fulfill({ json: { name: "Glow fixture manifest" } });
+    if (path === "/bad-source.js") return route.fulfill({ status: 404, body: "fixture 404" });
+    if (path === "/slow.js") {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      return route.fulfill({ contentType: "text/javascript", body: "const slowSource = true;" }).catch(() => {});
+    }
+    if (path === "/api/items") return route.fulfill({
+      json: { token: "private-response", visible: "public-response" },
+      headers: { "X-Sample": "visible", "X-API-Key": "private-response-header" },
+    });
+    if (path === "/api/empty") return route.fulfill({ status: 204, body: "" });
+    if (path === "/api/missing") return route.fulfill({ status: 404, body: "Missing" });
+    if (path.startsWith("/burst/")) return route.fulfill({ json: { ok: true } });
+    if (path === "/api/reject") return route.abort("failed");
+    const headers = path === "/strict" ? { "Content-Security-Policy": "script-src 'self'; style-src 'self'" } : {};
+    return route.fulfill({ contentType: "text/html", body: html, headers });
+  });
+  await page.goto(url);
+  return { page, errors };
+}
+
+function ui(page) {
+  const q = selector => page.evaluate(selector => glowPanel.querySelector(selector)?.textContent ?? null, selector);
+  const click = selector => page.evaluate(selector => {
+    const element = glowPanel.querySelector(selector);
+    if (!element) throw new Error("Missing: " + selector);
+    element.click();
+  }, selector);
+  const clickText = (text, scope = "button") => page.evaluate(({ text, scope }) => {
+    const row = [...glowPanel.querySelectorAll(scope)].find(element => element.textContent.trim() === text);
+    if (!row) throw new Error("Missing " + scope + ": " + text);
+    row.click();
+  }, { text, scope });
+  const waitText = (selector, text) => page.waitForFunction(([selector, text]) =>
+    glowPanel.querySelector(selector)?.textContent.includes(text), [selector, text]);
+  const tab = name => click('.mdt-tab[data-tab="' + name + '"]');
+  const edit = (selector, value) => page.evaluate(({ selector, value }) => {
+    const input = glowPanel.querySelector(selector);
+    if (!input) throw new Error("Missing: " + selector);
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }, { selector, value });
+  const run = async code => {
+    await edit("#mdt-repl", code);
+    await page.evaluate(() => {
+      const input = glowPanel.querySelector("#mdt-repl");
+      setTimeout(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true })), 0);
+    });
+  };
+  const pending = selector => page.waitForFunction(selector => Boolean(glowPanel.querySelector(selector)), selector);
+  return { q, click, clickText, waitText, tab, edit, run, pending };
+}
+
+async function launch(page) {
+  const position = await page.evaluate(() => {
+    const r = glowLauncher.querySelector("button").getBoundingClientRect();
+    return [r.x + r.width / 2, r.y + r.height / 2];
+  });
+  await page.touchscreen.tap(...position);
+  await page.waitForFunction(() => window.glowPanel?.querySelector("#mdt-root.open"));
+}
+
+async function tapControl(page, selector) {
+  await page.waitForFunction(selector => {
+    const item = glowPanel.querySelector(selector);
+    const rect = item?.getBoundingClientRect();
+    if (!(rect && rect.height && rect.y >= 0 && rect.y + rect.height <= innerHeight)) return false;
+    const hit = glowPanel.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return item.contains(hit);
+  }, selector);
+  const pos = await page.evaluate(selector => {
+    const element = glowPanel.querySelector(selector);
+    if (!element) throw new Error(selector);
+    const r = element.getBoundingClientRect();
+    return [r.x + r.width / 2, r.y + r.height / 2];
+  }, selector);
+  await page.touchscreen.tap(...pos);
+}
+
+const results = [];
+async function scenario(name, fn) {
+  try { await fn(); results.push({ name, ok: true }); console.log("PASS", name); }
+  catch (error) { results.push({ name, ok: false }); console.error("FAIL", name, error); }
+}
+
+try {
+  const { page, errors } = await setup();
+  const u = ui(page);
+
+  await scenario("Launcher, all 13 panels, minimization, close, and restored native APIs", async () => {
+    assert.equal(await page.locator("mobidevtools-host").count(), 0);
+    await launch(page);
+    const names = await page.evaluate(() => [...glowPanel.querySelectorAll(".mdt-tab")].map(tab => tab.dataset.tab).sort());
+    assert.deepEqual(names, ["elements", "console", "sources", "network", "perf", "storage", "ua", "guide", "pharos", "react", "vue", "angular", "state"].sort());
+    await u.click("#mdt-minbtn");
+    await tapControl(page, "#mdt-fab");
+    await u.pending("#mdt-root.open");
+    await u.click("#mdt-closebtn");
+    assert.equal(await page.evaluate(() =>
+      fetch === originals.fetch && XMLHttpRequest.prototype.open === originals.xhrOpen &&
+      WebSocket === originals.socket && console.warn === originals.write &&
+      EventTarget.prototype.addEventListener === originals.listen && history.pushState === originals.push), true);
+    await launch(page);
+    await u.pending("#mdt-root.open");
+  });
+
+  await scenario("Panel menu toggling, restore defaults, portrait/landscape sizing, and double-tap resize", async () => {
+    await tapControl(page, "#mdt-menubtn");
+    await u.pending("#mdt-tabmenu.on");
+    await u.click('#mdt-tabmenu [data-tab="network"] input');
+    assert.equal(await page.evaluate(() => glowPanel.querySelector('.mdt-tab[data-tab="network"]').classList.contains("mdt-tab-hidden")), true);
+    await u.clickText("Restore defaults", "#mdt-tabmenu button");
+    await u.click("#mdt-tmback");
+    const height = await page.evaluate(() => glowPanel.querySelector("#mdt-root").offsetHeight);
+    await tapControl(page, "#mdt-handle");
+    await tapControl(page, "#mdt-handle");
+    await page.waitForFunction(height => glowPanel.querySelector("#mdt-root").offsetHeight > height, height);
+    await page.setViewportSize({ width: 956, height: 440 });
+    await page.waitForFunction(() => {
+      const root = glowPanel.querySelector("#mdt-root");
+      return root.getBoundingClientRect().width === innerWidth && root.offsetHeight <= innerHeight;
+    });
+    await page.setViewportSize({ width: 440, height: 956 });
+  });
+
+  await scenario("Console REPL, top-level await, filters, settings, error explanation, and preservation", async () => {
+    await u.tab("console");
+    await u.run("let glowFixture = 40");
+    await u.run("glowFixture + 2");
+    await u.waitText("#mdt-logwrap .result:last-child", "42");
+    await u.run("await Promise.resolve('async check')");
+    await u.waitText("#mdt-logwrap .result:last-child", "async check");
+    await page.evaluate(() => console.error(new TypeError("Cannot read properties of undefined")));
+    await u.waitText("#mdt-logwrap", "Cannot read properties");
+    await u.click(".mdt-ai-ask");
+    await u.waitText(".mdt-ai-x", "Explanation");
+    await u.edit("#mdt-con-filter", "async check");
+    assert.ok(!(await u.q("#mdt-logwrap")).includes("Cannot read properties"));
+    await u.edit("#mdt-con-filter", "");
+    await u.click('button[title="Console settings"]');
+    await u.click("#mdt-con-settings .mdt-con-ck input");
+    await page.evaluate(() => console.info("persist this immediately"));
+    await page.waitForTimeout(80);
+    await page.reload();
+    await u.waitText("#mdt-logwrap", "fixture startup");
+    await u.waitText("#mdt-logwrap", "persist this immediately");
+  });
+
+  await scenario("Network Fetch/XHR, status transition, masking, explicit bodies, HAR and burst capture", async () => {
+    await u.tab("network");
+    await u.edit('#p-network input[type="text"]', "status:200 method:post");
+    await page.evaluate(async () => {
+      await fetch("/api/items?token=private-query", {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer private-header" },
+        body: JSON.stringify({ password: "private-payload", key: "public-payload" }),
+      });
+      await new Promise(resolve => {
+        const request = new XMLHttpRequest();
+        request.open("GET", "/api/empty");
+        request.onloadend = resolve;
+        request.send();
+      });
+    });
+    await u.waitText("#mdt-net-list", "items");
+    await u.clickText("Mask", "#p-network button");
+    await u.click(".mdt-net-row");
+    const headers = await u.q("#mdt-net-detail-body");
+    assert.ok(headers.includes("[redacted]"));
+    assert.ok(!headers.includes("private-header") && !headers.includes("private-query"));
+    await u.clickText("Payload", "#mdt-net-detail-tabs button");
+    await u.waitText("#mdt-net-detail-body", "public-payload");
+    assert.ok(!(await u.q("#mdt-net-detail-body")).includes("private-payload"));
+    await u.clickText("Response", "#mdt-net-detail-tabs button");
+    await u.waitText("#mdt-net-detail-body", "public-response");
+    assert.ok(!(await u.q("#mdt-net-detail-body")).includes("private-response"));
+    await u.click('button[title="Close details"]');
+    await u.edit('#p-network input[type="text"]', "status:204");
+    await u.waitText("#mdt-net-list", "204");
+    await u.edit('#p-network input[type="text"]', "");
+    await page.evaluate(async () => {
+      for (let i = 0; i < 5; i++) {
+        await Promise.all(Array.from({ length: 35 }, (_, j) => fetch("/burst/" + (i * 35 + j))));
+      }
+    });
+    await u.waitText("#mdt-net-list", "174");
+    const result = await page.evaluate(() => {
+      const rows = [...glowPanel.querySelectorAll(".mdt-net-row")];
+      return { duplicates: rows.filter(row => row.querySelector(".nc-name")?.textContent === "174").length, size: rows.length };
+    });
+    assert.equal(result.duplicates, 1);
+    assert.ok(result.size > 175);
+    const download = page.waitForEvent("download");
+    await u.click('button[title="Export HAR"]');
+    const harFile = await download;
+    const archive = JSON.parse(await readFile(await harFile.path(), "utf8"));
+    const item = archive.log.entries.find(entry => entry.request.method === "POST" && entry.request.url.includes("/api/items"));
+    assert.equal(item.response.status, 200);
+    assert.ok(!JSON.stringify(item).includes("private-"));
+  });
+
+  await scenario("Elements selector/reveal, large sibling paging, style and layout views, and picker", async () => {
+    await u.tab("elements");
+    const search = '#p-elements input[placeholder="CSS selector or search…"]';
+    await u.edit(search, "#child-1800");
+    await page.evaluate(selector => glowPanel.querySelector(selector).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })), search);
+    await u.waitText(".mdt-drow2.sel", "child-1800");
+    assert.ok(await page.evaluate(() => glowPanel.querySelectorAll(".mdt-drow2").length < 400));
+    await u.click(".mdt-dom-more");
+    await u.waitText("#mdt-dom-tree", "child-239");
+    await u.clickText("Computed", "#mdt-dom-side button");
+    await u.waitText("#mdt-dom-side", "Box Model");
+    await u.clickText("Layout", "#mdt-dom-side button");
+    await u.waitText("#mdt-dom-side", "Box Model");
+    await u.click(".mdt-pick-btn");
+    await u.pending(".mdt-picking");
+    await u.click("#mdt-pickbar-cancel");
+    assert.equal(await u.q(".mdt-picking"), null);
+  });
+
+  await scenario("Sources load, virtual source display, pretty-print and debugger panels", async () => {
+    await u.tab("sources");
+    await u.clickText("app.js", "#mdt-src-nav .mdt-tree-label");
+    await u.waitText("#mdt-src-code", "fixture startup");
+    await u.click("#mdt-src-prettybtn");
+    await u.waitText("#mdt-src-statusbar", "✓");
+    await u.clickText("🐛 Debugger", "button");
+    await u.waitText("#mdt-src-dbg", "Watch");
+    await u.clickText("Snippets", "#mdt-src-subtabs button");
+    await u.click("#mdt-snippets-new-btn");
+    await u.pending(".mdt-snippet-item");
+  });
+
+  await scenario("Application Web Storage editing, cookie masking, IndexedDB records, cache and manifest", async () => {
+    await u.tab("storage");
+    await u.waitText("#mdt-app-table-wrap", "fixture");
+    assert.ok(!(await u.q("#mdt-app-table-wrap")).includes("private-storage"));
+    await u.edit('#mdt-app-table-wrap input[placeholder="new key"]', "added");
+    await u.edit('#mdt-app-table-wrap input[placeholder="value"]', "new value");
+    await u.click('#mdt-app-table-wrap button[title="Add"]');
+    assert.equal(await page.evaluate(() => localStorage.getItem("added")), "new value");
+    await u.click('[data-section="cookies"]');
+    await u.waitText("#mdt-app-table-wrap", "fixtureCookie");
+    assert.ok(!(await u.q("#mdt-app-table-wrap")).includes("private-cookie"));
+    await u.click('[data-section="indexeddb"]');
+    await page.evaluate(() => idbReady);
+    await u.waitText("#mdt-app-table-wrap", "Glow fixture");
+    await u.clickText("records", "#mdt-app-table-wrap button");
+    await u.waitText("#mdt-app-preview", "indexed sample");
+    await u.click('[data-section="cache"]');
+    await u.waitText("#mdt-app-table-wrap", "No caches found");
+    await u.click('[data-section="manifest"]');
+    await u.waitText("#mdt-app-table-wrap", "Glow fixture manifest");
+  });
+
+  await scenario("Performance live FPS, timing, Device and interactive Guide", async () => {
+    await u.tab("perf");
+    await u.waitText("#p-perf", "Navigation Timing");
+    await page.waitForFunction(() => /^\d+ FPS/.test(glowPanel.querySelector(".mdt-fps-big")?.textContent));
+    await u.tab("ua");
+    await u.waitText("#p-ua", "Safari");
+    await u.tab("guide");
+    await u.waitText("#p-guide", "Welcome to Glow");
+  });
+
+  await scenario("Conditional React, Vue, Angular, State actions/diffs, Pharos report and page plugins", async () => {
+    await u.tab("react");
+    await u.waitText("#p-plugin-react", "FixtureReact");
+    await u.tab("vue");
+    await u.waitText("#p-plugin-vue", "FixtureVue");
+    await u.tab("angular");
+    await u.waitText("#p-plugin-angular", "fixture-child");
+    await page.evaluate(() => { connectState(); store.send({ type: "fixture/increment" }, { counter: 1 }); });
+    await u.tab("state");
+    await u.waitText("#p-plugin-state", "fixture/increment");
+    await u.clickText("Diff", "#p-plugin-state button");
+    await u.waitText("#p-plugin-state", "counter");
+    await u.tab("pharos");
+    await u.clickText("Analyze page", "#p-plugin-pharos button");
+    await u.waitText("#p-plugin-pharos", "Accessibility");
+    await u.waitText("#p-plugin-pharos", "JSON");
+    await page.evaluate(() => MobiDevTools.registerPanel({ id: "fixture", title: "Fixture Plugin", render(node) {
+      node.textContent = "Fixture plugin output";
+    } }));
+    await u.tab("page-fixture");
+    await page.waitForFunction(() => document.querySelector("mobidevtools-plugin-layer")?.textContent.includes("Fixture plugin output"));
+  });
+
+  await scenario("Native rejected Fetch, XHR option accessors, and page-owned wrappers", async () => {
+    await u.tab("console");
+    const diagnostics = await page.evaluate(async () => {
+      let getterReads = 0;
+      const target = new EventTarget();
+      const listener = () => {};
+      const options = { get capture() { getterReads++; return false; } };
+      target.addEventListener("hello", listener, options);
+      target.removeEventListener("hello", listener, options);
+      let rejected = false;
+      try { await fetch("/api/reject"); } catch (error) { rejected = error instanceof TypeError; }
+      const previous = console.warn;
+      const replacement = (...args) => previous(...args);
+      console.warn = replacement;
+      window.pageReplacement = replacement;
+      return { getterReads, rejected };
+    });
+    assert.deepEqual(diagnostics, { getterReads: 2, rejected: true });
+    await u.click("#mdt-closebtn");
+    assert.equal(await page.evaluate(() => console.warn === window.pageReplacement), true);
+    await launch(page);
+  });
+
+  if (engine === "chromium") await scenario("Touch-only Elements long press and drag threshold", async () => {
+    await u.tab("elements");
+    const search = '#p-elements input[placeholder="CSS selector or search…"]';
+    await u.edit(search, "#target");
+    await u.waitText(".mdt-drow2.sel", "target");
+    await page.waitForFunction(() => {
+      const row = glowPanel.querySelector(".mdt-drow2.sel");
+      const box = row?.getBoundingClientRect();
+      return box && glowPanel.elementFromPoint(box.x + 150, box.y + box.height / 2)?.closest(".mdt-drow2") === row;
+    });
+    const pos = await page.evaluate(() => {
+      const box = glowPanel.querySelector(".mdt-drow2.sel").getBoundingClientRect();
+      return { x: box.x + 150, y: box.y + box.height / 2 };
+    });
+    const client = await page.context().newCDPSession(page);
+    const touch = (type, points = []) => client.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+    await touch("touchStart", [pos]);
+    await page.waitForTimeout(620);
+    await page.waitForFunction(() => [...glowPanel.querySelectorAll("span")].some(element => element.textContent === "Edit as HTML"));
+    await touch("touchEnd");
+    await page.keyboard.press("Escape");
+    const start = await page.evaluate(() => {
+      const handle = glowPanel.querySelector("#mdt-handle").getBoundingClientRect();
+      return { x: handle.width / 2, y: handle.top + handle.height / 2 };
+    });
+    const before = await page.evaluate(() => glowPanel.querySelector("#mdt-root").offsetHeight);
+    await touch("touchStart", [start]);
+    await touch("touchMove", [{ x: start.x, y: start.y + 100 }]);
+    await touch("touchEnd");
+    await page.waitForFunction(height => glowPanel.querySelector("#mdt-root").offsetHeight < height - 50, before);
+    await client.detach();
+  });
+
+  await scenario("Console burst keeps a bounded visible log while preserving paging", async () => {
+    await u.tab("console");
+    await page.evaluate(() => { for (let i = 0; i < 1800; i++) console.info("burst-line", i); });
+    await u.waitText("#mdt-logwrap", "1799");
+    const size = await page.evaluate(() => glowPanel.querySelector("#mdt-logwrap").childElementCount);
+    assert.ok(size <= 801, "Rendered " + size + " rows");
+    await u.click(".mdt-log-more");
+    assert.ok(await page.evaluate(() => glowPanel.querySelector("#mdt-logwrap").childElementCount) > size);
+  });
+
+  await scenario("Strict CSP blocks evaluation without crashing and capture survives SPA navigation", async () => {
+    const strict = await setup("https://glow.test/strict");
+    const strictUI = ui(strict.page);
+    await launch(strict.page);
+    await strictUI.run("2 + 2");
+    await strictUI.waitText("#mdt-logwrap", "Content Security Policy blocked");
+    await strict.page.evaluate(() => history.pushState({}, "", "/strict?route=fixture"));
+    assert.equal(new URL(strict.page.url()).searchParams.get("route"), "fixture");
+    assert.deepEqual(strict.errors, []);
+    await strict.page.close();
+  });
+
+  await scenario("No uncaught diagnostics exceptions in ordinary workflows", () => assert.deepEqual(errors, []));
+} finally {
+  await browser.close();
+}
+if (results.some(result => !result.ok)) process.exitCode = 1;
+console.log(engine + ": " + results.filter(result => result.ok).length + "/" + results.length + " scenarios passed.");

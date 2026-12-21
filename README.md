@@ -1,8 +1,23 @@
 # Glow for Safari
 
-Glow ports Francesco De Stefano’s MobiDevTools 4.5.2 to Safari on iPhone. It reuses the MIT-licensed panel, layout, icons, console, storage editor, source viewer, audits, and framework inspectors. The requested target is iPhone 17 Pro Max running iOS 27.2.1. The web code was exercised with an iPhone-sized Chromium viewport. Building and signing the iOS app still requires Xcode, and this project has yet to be tested on the target device.
+Glow brings Francesco De Stefano’s MobiDevTools panels to Safari on iPhone. It includes Console, Elements, Sources, Network, Application, Performance, Device, Guide, Pharos, and the React, Vue, Angular, and State inspectors.
 
-## Install on iPhone
+## Install the 4.5.3 userscript on iPhone
+
+1. Install [Userscripts from the App Store](https://apps.apple.com/app/userscripts/id1463298887), open it to set up its scripts folder, and enable it under **Settings → Apps → Safari → Extensions**.
+2. In Safari, open the [standalone Glow.user.js](https://raw.githubusercontent.com/JellyFangThunderBucket/Glow/main/Glow.user.js). Tap **Userscripts** in Safari’s page menu and select the install prompt. If the prompt is absent, save the file as `Glow.user.js` in your Userscripts folder in Files.
+3. Visit the site you want to inspect, allow Userscripts access, reload, and tap the floating **`</>`** button. If you already have Glow, replace the previous file.
+
+The userscript contains its own code and styles. Installation uses the Userscripts Safari extension and requires no Glow app, Mac, build, certificate, or profile.
+
+- [4.5.3 changelog, test results, and Safari limits](docs/Glow-4.5.3-Release-Notes.md)
+- [Feature inventory](docs/FEATURE-INVENTORY.md)
+- [Userscript source and development checks](userscript/README.md)
+
+## Original Xcode project, version 4.5.2
+
+The original native Safari extension lives in [iOS](iOS/) and uses the separate [extension](extension/) and [src](src/) directories. [Download the complete original Xcode project](downloads/Glow-for-iPhone-4.5.2.zip), including the generated Safari resources. Native signing and physical-device verification require Xcode and an iPhone.
+
 
 1. Open `iOS/Glow.xcodeproj` in an Xcode version that supports your iPhone’s installed iOS version. If you cloned the source, run `node tools/build.mjs` from the repository root first. The full project download already includes the generated Safari resources.
 2. In **Signing & Capabilities**, select your Apple development team for **Glow** and **GlowExtension**. If Xcode reports that a bundle identifier is unavailable, change both, keeping the extension identifier under the app’s identifier.
@@ -11,7 +26,7 @@ Glow ports Francesco De Stefano’s MobiDevTools 4.5.2 to Safari on iPhone. It r
 
 Reload the page once after opening Glow to capture page startup and stores that connect early. Minimize keeps the floating button. Close removes the floating button and stops capture until Glow is reopened.
 
-## Panels and controls
+### Original Safari panels and controls
 
 | Panel | Features brought over |
 | --- | --- |
@@ -27,7 +42,7 @@ Reload the page once after opening Glow to capture page startup and stores that 
 | State | The Redux DevTools protocol, actions and diffs, dispatch, time travel where the store supports it, and JSON export |
 | Plugins | Bundled plugin API and the original `window.MobiDevTools.registerPanel()` interface for page plugins |
 
-## Safari differences
+### Platform behavior in the original port
 
 - **Network:** Glow sees data available to the top-level page. Safari controls which cross-origin headers, bodies, and timing fields are exposed. Firefox’s raw request stream, HttpOnly cookies, remote IPs, and tracker classification are unavailable. Static resources and pre-activation requests may have timing only. Text Fetch and XHR response capture has a 128 KB limit and a bounded in-memory cache.
 - **Console:** Code runs with the page’s JavaScript permissions. If Content Security Policy disables evaluation, logs and inspection remain available. JavaScript stepping is available through Safari Web Inspector on a Mac.
