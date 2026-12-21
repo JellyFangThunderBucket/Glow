@@ -12,6 +12,9 @@ Glow brings Francesco De Stefano’s MobiDevTools panels to Safari on iPhone. It
 
 The userscript contains its own code and styles. Installation uses the Userscripts Safari extension and requires no Glow app, Mac, build, certificate, or profile.
 
+Open **Panels (⋮) → Theme** to switch between **Glow Dark**, **Dracula**, and **Chrome DevTools Light**. Glow remembers the choice when you reload the site in the same Safari tab.
+
+- [4.5.5 themes and test results](docs/Glow-4.5.5-Release-Notes.md)
 - [4.5.4 resize update and test results](docs/Glow-4.5.4-Release-Notes.md)
 - [4.5.3 changelog, test results, and Safari limits](docs/Glow-4.5.3-Release-Notes.md)
 - [Feature inventory](docs/FEATURE-INVENTORY.md)

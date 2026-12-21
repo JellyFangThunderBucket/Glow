@@ -864,7 +864,7 @@
     .ph-cats { display:flex; flex-wrap:wrap; gap:6px 14px; }
     .ph-cats label { display:flex; align-items:center; gap:6px; font:13px var(--ui); color:var(--wht); }
     .ph-btns { display:flex; flex-wrap:wrap; gap:8px; }
-    .ph-btn { background:var(--acc); color:#111; border:0; border-radius:4px; padding:${"var(--ph-pad, 8px 16px)"}; font:600 13px var(--ui); cursor:pointer; min-height:var(--touch-sm); }
+    .ph-btn { background:var(--acc); color:var(--glow-on-fill, #111); border:0; border-radius:4px; padding:${"var(--ph-pad, 8px 16px)"}; font:600 13px var(--ui); cursor:pointer; min-height:var(--touch-sm); }
     .ph-btn.sec { background:var(--bg3); color:var(--wht); }
     .ph-progress { padding:30px 16px; text-align:center; font:13px var(--ui); color:var(--wht); }
     .ph-bar { height:4px; background:var(--bg3); border-radius:2px; margin:14px auto; max-width:360px; overflow:hidden; }
@@ -894,33 +894,35 @@
     .ph-audit.open .ph-ab { display:block; }
     .ph-desc { font:12px/1.55 var(--ui); color:var(--dim); margin-bottom:6px; }
     .ph-note { font:11px var(--ui); color:var(--org); margin-bottom:6px; }
-    .ph-item { display:flex; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid rgba(255,255,255,.04); font:11px var(--mono); color:var(--wht); }
+    .ph-item { display:flex; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid rgba(var(--glow-ink-rgb, 255,255,255),.04); font:11px var(--mono); color:var(--wht); }
     .ph-item .x { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .ph-item .k { color:var(--dim); flex-shrink:0; }
-    .ph-node { color:#569cd6; cursor:pointer; flex-shrink:0; max-width:50%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .ph-node { color:var(--acc); cursor:pointer; flex-shrink:0; max-width:50%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .ph-node:hover { text-decoration:underline; }
     .ph-url { color:var(--acc); }
     .ph-hidden { display:none; }
     .ph-warn { margin:10px 12px 0; padding:8px 10px; border-radius:4px; background:rgba(255,164,0,.12); color:var(--wht); font:12px/1.5 var(--ui); }
   `;
   const COLORS = { pass: "#0cce6b", average: "#ffa400", fail: "#ff4e42", na: "#888" };
+  const scoreColor = rating => `var(--ph-${rating}, ${COLORS[rating]})`;
 
   function gauge(ui, score, title, delta) {
     const NS = "http://www.w3.org/2000/svg";
     const g = ui.el("div", "ph-gauge");
     const svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", "0 0 120 120");
-    const col = COLORS[rating(score == null ? null : score / 100)];
+    const level = rating(score == null ? null : score / 100);
+    const col = scoreColor(level);
     const bg = document.createElementNS(NS, "circle"); bg.setAttribute("cx", "60"); bg.setAttribute("cy", "60"); bg.setAttribute("r", "52");
-    bg.setAttribute("fill", col + "22"); bg.setAttribute("stroke", col + "33"); bg.setAttribute("stroke-width", "10");
+    bg.setAttribute("fill", COLORS[level] + "22"); bg.setAttribute("stroke", COLORS[level] + "33"); bg.setAttribute("stroke-width", "10");
     const arc = document.createElementNS(NS, "circle"); arc.setAttribute("cx", "60"); arc.setAttribute("cy", "60"); arc.setAttribute("r", "52");
-    arc.setAttribute("fill", "none"); arc.setAttribute("stroke", col); arc.setAttribute("stroke-width", "10"); arc.setAttribute("stroke-linecap", "round");
+    arc.setAttribute("fill", "none"); arc.style.stroke = col; arc.setAttribute("stroke-width", "10"); arc.setAttribute("stroke-linecap", "round");
     const len = 2 * Math.PI * 52; arc.setAttribute("stroke-dasharray", ((score || 0) / 100 * len) + " " + len); arc.setAttribute("transform", "rotate(-90 60 60)");
     const tx = document.createElementNS(NS, "text"); tx.setAttribute("x", "60"); tx.setAttribute("y", "71"); tx.setAttribute("text-anchor", "middle");
-    tx.setAttribute("font-size", "34"); tx.setAttribute("font-family", "system-ui,sans-serif"); tx.setAttribute("font-weight", "600"); tx.setAttribute("fill", col);
+    tx.setAttribute("font-size", "34"); tx.setAttribute("font-family", "system-ui,sans-serif"); tx.setAttribute("font-weight", "600"); tx.style.fill = col;
     tx.textContent = score == null ? "—" : String(score);
     svg.appendChild(bg); svg.appendChild(arc); svg.appendChild(tx);
     g.appendChild(svg); g.appendChild(ui.el("div", "t", title));
-    if (delta) { const d = ui.el("div", "d", (delta > 0 ? "▲ +" : "▼ ") + delta); d.style.color = delta > 0 ? COLORS.pass : COLORS.fail; g.appendChild(d); }
+    if (delta) { const d = ui.el("div", "d", (delta > 0 ? "▲ +" : "▼ ") + delta); d.style.color = scoreColor(delta > 0 ? "pass" : "fail"); g.appendChild(d); }
     return g;
   }
   function icon(score) {
@@ -931,7 +933,7 @@
     if (r === "fail") { shape = document.createElementNS(NS, "path"); shape.setAttribute("d", "M6 1L11 11H1z"); }
     else if (r === "average") { shape = document.createElementNS(NS, "rect"); shape.setAttribute("x", "1.5"); shape.setAttribute("y", "1.5"); shape.setAttribute("width", "9"); shape.setAttribute("height", "9"); }
     else { shape = document.createElementNS(NS, "circle"); shape.setAttribute("cx", "6"); shape.setAttribute("cy", "6"); shape.setAttribute("r", "4.5"); }
-    shape.setAttribute("fill", COLORS[r]);
+    shape.style.fill = scoreColor(r);
     s.appendChild(shape);
     return s;
   }
@@ -1020,16 +1022,16 @@
       Object.values(rep.categories).forEach((c) => {
         const sec = ui.el("div", "ph-cat"); sections[c.id] = sec;
         const h = ui.el("div", "ph-cat-h");
-        const mini = ui.el("span"); mini.textContent = c.score == null ? "—" : c.score; mini.style.color = COLORS[rating(c.score == null ? null : c.score / 100)];
+        const mini = ui.el("span"); mini.textContent = c.score == null ? "—" : c.score; mini.style.color = scoreColor(rating(c.score == null ? null : c.score / 100));
         h.appendChild(mini); h.appendChild(document.createTextNode(c.title));
         sec.appendChild(h);
         const auds = Object.values(rep.audits).filter((a) => a.cat === c.id);
         if (c.id === "performance") {
           const grid = ui.el("div", "ph-metrics");
           auds.filter((a) => a.group === "metric").forEach((a) => {
-            const m = ui.el("div", "ph-metric"); m.style.borderLeftColor = COLORS[rating(a.score)];
+            const m = ui.el("div", "ph-metric"); m.style.borderLeftColor = scoreColor(rating(a.score));
             m.appendChild(ui.el("div", "n", a.title));
-            const v = ui.el("div", "v", a.display || "—"); v.style.color = COLORS[rating(a.score)]; m.appendChild(v);
+            const v = ui.el("div", "v", a.display || "—"); v.style.color = scoreColor(rating(a.score)); m.appendChild(v);
             m.title = a.desc + (a.note ? "\n" + a.note : "");
             grid.appendChild(m);
           });

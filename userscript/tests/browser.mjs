@@ -201,6 +201,67 @@ try {
     await page.setViewportSize({ width: 440, height: 956 });
   });
 
+  await scenario("Theme choices apply live, stay inside Glow, and survive minimizing, closing and reloading", async () => {
+    const { page: themedPage, errors: themeErrors } = await setup();
+    const controls = ui(themedPage);
+    const picker = ".mdt-tabm-theme select";
+    const pageColors = () => themedPage.evaluate(() => {
+      const body = getComputedStyle(document.body);
+      return [body.backgroundColor, body.color, body.colorScheme];
+    });
+    const readColors = () => themedPage.evaluate(() => {
+      const panel = getComputedStyle(glowPanel.querySelector("#mdt-root"));
+      const token = getComputedStyle(glowPanel.querySelector("#mdt-src-code .tok-kw"));
+      return [panel.backgroundColor, panel.colorScheme, token.color];
+    });
+    const choose = value => themedPage.evaluate(({ picker, value }) => {
+      const select = glowPanel.querySelector(picker);
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }, { picker, value });
+    const reopenColor = selector => themedPage.evaluate(selector => {
+      const node = selector ? glowPanel.querySelector(selector) : glowLauncher.querySelector("button");
+      return getComputedStyle(node).backgroundColor;
+    }, selector);
+    try {
+      const initialPageColors = await pageColors();
+      await launch(themedPage);
+      await controls.tab("sources");
+      await controls.clickText("app.js", "#mdt-src-nav .mdt-tree-label");
+      await controls.pending("#mdt-src-code .tok-kw");
+      await tapControl(themedPage, "#mdt-menubtn");
+      assert.deepEqual(await themedPage.evaluate(picker => {
+        const select = glowPanel.querySelector(picker);
+        return [select.value, [...select.options].map(option => option.textContent)];
+      }, picker), ["dark", ["Glow Dark", "Dracula", "Chrome DevTools Light"]]);
+      assert.deepEqual(await readColors(), ["rgb(30, 30, 30)", "dark", "rgb(86, 156, 214)"]);
+      await choose("dracula");
+      assert.deepEqual(await readColors(), ["rgb(40, 42, 54)", "dark", "rgb(255, 121, 198)"]);
+      await choose("light");
+      assert.deepEqual(await readColors(), ["rgb(255, 255, 255)", "light", "rgb(170, 13, 145)"]);
+      assert.deepEqual(await pageColors(), initialPageColors);
+      await themedPage.setViewportSize({ width: 956, height: 440 });
+      await themedPage.waitForFunction(picker => {
+        const rect = glowPanel.querySelector(picker).getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= innerHeight && rect.height >= 44 && rect.right <= innerWidth;
+      }, picker);
+      await choose("dark");
+      assert.deepEqual(await readColors(), ["rgb(30, 30, 30)", "dark", "rgb(86, 156, 214)"]);
+      await choose("light");
+      await controls.click("#mdt-tmback");
+      await controls.click("#mdt-minbtn");
+      assert.equal(await reopenColor("#mdt-fab"), "rgb(255, 255, 255)");
+      await tapControl(themedPage, "#mdt-fab");
+      await controls.click("#mdt-closebtn");
+      await themedPage.reload();
+      assert.equal(await reopenColor(null), "rgb(255, 255, 255)");
+      await launch(themedPage);
+      await tapControl(themedPage, "#mdt-menubtn");
+      assert.equal(await themedPage.evaluate(picker => glowPanel.querySelector(picker).value, picker), "light");
+      assert.deepEqual(themeErrors, []);
+    } finally { await themedPage.close(); }
+  });
+
   await scenario("Resize owns its touch sequence and keeps the page anchored at the bottom", async () => {
     const fixture = await setup();
     const resizePage = fixture.page;

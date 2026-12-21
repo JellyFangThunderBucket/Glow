@@ -22,20 +22,20 @@
     .ng-wrap { display:flex; flex-direction:column; flex:1; min-height:0; }
     .ng-tree { font:12px var(--mono); padding:4px 0; }
     .ng-row { display:flex; align-items:center; gap:4px; white-space:nowrap; cursor:pointer; padding:1px 6px; min-height:var(--touch-sm); -webkit-tap-highlight-color:transparent; }
-    .ng-row:hover { background:rgba(255,255,255,.05); }
-    .ng-row.sel { background:#5a1a2c; }
+    .ng-row:hover { background:rgba(var(--glow-ink-rgb, 255,255,255),.05); }
+    .ng-row.sel { background:var(--glow-selected, #5a1a2c); }
     .ng-arrow { width:12px; flex-shrink:0; color:var(--dim); font-size:9px; text-align:center; }
-    .ng-name { color:#f06292; }
+    .ng-name { color:var(--glow-angular, #f06292); }
     .ng-tag { color:var(--dim); font-size:11px; }
     .ng-detail { padding:6px 10px 16px; }
-    .ng-title { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font:14px var(--mono); color:#f06292; padding:4px 0 8px; border-bottom:1px solid var(--bdr); margin-bottom:6px; }
-    .ng-badge { font:9px/14px var(--ui); background:#6d1b3b; color:#eee; border-radius:3px; padding:0 4px; }
+    .ng-title { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font:14px var(--mono); color:var(--glow-angular, #f06292); padding:4px 0 8px; border-bottom:1px solid var(--bdr); margin-bottom:6px; }
+    .ng-badge { font:9px/14px var(--ui); background:var(--bg3, #6d1b3b); color:var(--wht, #eee); border-radius:3px; padding:0 4px; }
     .ng-actions { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px; }
     .ng-sec { font:600 10px/1 var(--ui); text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:10px 0 4px; }
     .ng-prop { display:flex; align-items:flex-start; gap:6px; padding:1px 0; font:12px var(--mono); }
-    .ng-prop > .k { color:#9cdcfe; flex-shrink:0; }
+    .ng-prop > .k { color:var(--glow-property, #9cdcfe); flex-shrink:0; }
     .ng-prop > .v { flex:1; min-width:0; }
-    .ng-prop .sig { color:#c586c0; font-size:10px; }
+    .ng-prop .sig { color:var(--pur); font-size:10px; }
     .ng-edit { color:var(--acc); cursor:pointer; font-size:11px; padding:0 4px; flex-shrink:0; }
     .ng-editbox { display:flex; gap:4px; margin:2px 0 4px; }
     .ng-editbox input { flex:1; }
@@ -238,7 +238,7 @@
       }
       detail.appendChild(ui.el("div", "ng-sec", "parents"));
       let p = n.parent, any = false;
-      while (p && p.kind !== "app") { any = true; const o = ui.el("div", "ng-prop", p.name); o.style.cursor = "pointer"; o.style.color = "#f06292"; const t = p; o.addEventListener("click", () => { selected = t; renderTree(); renderDetail(false); }); detail.appendChild(o); p = p.parent; }
+      while (p && p.kind !== "app") { any = true; const o = ui.el("div", "ng-prop", p.name); o.style.cursor = "pointer"; o.style.color = "var(--glow-angular, #f06292)"; const t = p; o.addEventListener("click", () => { selected = t; renderTree(); renderDetail(false); }); detail.appendChild(o); p = p.parent; }
       if (!any) detail.appendChild(ui.el("div", "ng-note", "Root component"));
     }
 

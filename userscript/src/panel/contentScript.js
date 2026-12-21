@@ -1,7 +1,7 @@
 /* Glow panel, adapted from MobiDevTools 4.5.2 (MIT). */
 (function () {
   "use strict";
-  const MDT_VERSION = "4.5.4";
+  const MDT_VERSION = "4.5.5";
   const PANEL_T0 = Date.now();
 
   /* ═══════════════════════════════════════════════════════════
@@ -18,6 +18,7 @@
      the page; `display: contents` makes the host itself take no space.
   ═══════════════════════════════════════════════════════════ */
   const HOST = document.createElement("mobidevtools-host");
+  HOST.dataset.glowTheme = glowTheme;
   HOST.style.setProperty("all", "initial", "important");
   HOST.style.setProperty("display", "contents", "important");
   const SHADOW = HOST.attachShadow({ mode: "closed" });
@@ -908,7 +909,7 @@ domSide.appendChild(listenersBody);
   // Pretty print — keeps the status-bar button and the mobile-bar button in sync
   function togglePretty() {
     ST.srcPrettyPrint = !ST.srcPrettyPrint;
-    srcPrettyBtn.style.color = ST.srcPrettyPrint ? "var(--acc)" : "#fff";
+    srcPrettyBtn.style.color = ST.srcPrettyPrint ? "var(--glow-status-active, var(--acc))" : "#fff";
     srcPrettyBtn.textContent = ST.srcPrettyPrint ? "{ } ✓" : "{ }";
     srcPrettyMobBtn.classList.toggle("on", ST.srcPrettyPrint);
     const f = ST.srcActiveTab; if (!f) return;
@@ -1660,6 +1661,24 @@ function closeDevTools(silent) {
     const reset = el("button", "mdt-tabm-reset"); reset.textContent = "Restore defaults";
     reset.addEventListener("click", function () { resetTabLayout(); renderTabMenu(); });
     head.appendChild(reset); tabMenu.appendChild(head);
+
+    const themeLabel = el("label", "mdt-tabm-theme");
+    const themePicker = el("select");
+    for (const [id, theme] of Object.entries(glowThemes)) {
+      const option = el("option");
+      option.value = id;
+      option.textContent = theme.label;
+      themePicker.append(option);
+    }
+    themePicker.value = glowTheme;
+    themePicker.addEventListener("change", function () {
+      setGlowTheme(themePicker.value);
+      HOST.dataset.glowTheme = glowTheme;
+      if (pageLayer) applyPageLayerTheme();
+    });
+    themeLabel.append(tx("Theme"), themePicker);
+    tabMenu.appendChild(themeLabel);
+
     const list = el("div", "mdt-tabm-list"); tabMenu.appendChild(list);
     const tabs = stripTabs().filter(function (b) { return b.dataset.detecting !== "1" && b.style.display !== "none"; });
     tabs.forEach(function (b, i) {
@@ -4358,7 +4377,7 @@ function showListenersPanel(node) {
 
   /* Info header */
   var info = el("div");
-  info.style.cssText = "padding:8px 12px;background:rgba(86,156,214,.06);border-bottom:1px solid var(--bdr);font-size:10px;font-family:var(--ui);color:var(--dim);line-height:1.5;";
+  info.style.cssText = "padding:8px 12px;background:rgba(var(--glow-accent-rgb, 86,156,214),.06);border-bottom:1px solid var(--bdr);font-size:10px;font-family:var(--ui);color:var(--dim);line-height:1.5;";
   var tracking = !!(HOOKS && HOOKS.listenerTracking);
   var infoT = el("div"); infoT.style.cssText = "color:var(--wht);font-weight:600;margin-bottom:2px;";
   infoT.textContent = tracking ? "Event listeners (addEventListener + on* handlers)" : "\u2139 Limited inspection";
@@ -4455,7 +4474,7 @@ function buildListenerSection(evtName, hits, selectedNode) {
   arr.textContent = "▶";
   head.appendChild(arr);
   var nameSpan = el("span");
-  nameSpan.style.cssText = "color:#dcdcaa;font-weight:600;flex:1;";
+  nameSpan.style.cssText = "color:var(--glow-function, #dcdcaa);font-weight:600;flex:1;";
   nameSpan.textContent = evtName;
   head.appendChild(nameSpan);
   var count = el("span");
@@ -4484,7 +4503,7 @@ function buildListenerSection(evtName, hits, selectedNode) {
 
 function buildHandlerRow(hit, selectedNode) {
   var row = el("div");
-  row.style.cssText = "padding:5px 10px 5px 26px;border-bottom:1px solid rgba(255,255,255,.03);";
+  row.style.cssText = "padding:5px 10px 5px 26px;border-bottom:1px solid rgba(var(--glow-ink-rgb, 255,255,255),.03);";
 
   /* Line 1: node the handler is attached to + "self" marker */
   var top = el("div");
@@ -4494,7 +4513,7 @@ function buildHandlerRow(hit, selectedNode) {
   var label = hit.node === window ? "Window" : hit.node === document ? "#document"
             : "<" + hit.node.tagName.toLowerCase() + (hit.node.id ? "#" + hit.node.id : "") + ">";
   var tagSpan = sp(null, label);
-  tagSpan.style.cssText = "color:#569cd6;cursor:pointer;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+  tagSpan.style.cssText = "color:var(--acc);cursor:pointer;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
   tagSpan.title = isEl ? "Click to select this node" : "";
   if (isEl) tagSpan.addEventListener("click", function() {
     switchTab("elements");
@@ -4624,7 +4643,7 @@ function isDefaultValue(name, val) {
 /* One row of the computed list; expands to show the winning rule */
 function buildComputedRow(node, name, val, cs) {
   var row = el("div");
-  row.style.cssText = "border-bottom:1px solid rgba(255,255,255,.03);";
+  row.style.cssText = "border-bottom:1px solid rgba(var(--glow-ink-rgb, 255,255,255),.03);";
 
   /* Row header: ▶ name: value; */
   var head = el("div");
@@ -4639,18 +4658,18 @@ function buildComputedRow(node, name, val, cs) {
   var isColor = /color$|^background-color$|^fill$|^stroke$/.test(name);
   if (isColor && val && val !== "rgba(0, 0, 0, 0)") {
     var sw = el("span");
-    sw.style.cssText = "display:inline-block;width:9px;height:9px;border:1px solid rgba(255,255,255,.25);border-radius:1px;margin-right:4px;flex-shrink:0;background:" + val + ";";
+    sw.style.cssText = "display:inline-block;width:9px;height:9px;border:1px solid rgba(var(--glow-ink-rgb, 255,255,255),.25);border-radius:1px;margin-right:4px;flex-shrink:0;background:" + val + ";";
     head.appendChild(sw);
   }
 
   var nameSpan = sp(null, name);
-  nameSpan.style.cssText = "color:#9cdcfe;flex-shrink:0;";
+  nameSpan.style.cssText = "color:var(--glow-property, #9cdcfe);flex-shrink:0;";
   head.appendChild(nameSpan);
 
   head.appendChild(sp(null, ": "));
 
   var valSpan = sp(null, val);
-  valSpan.style.cssText = "color:" + (isColor ? "#ce9178" : "var(--wht)") + ";word-break:break-all;flex:1;";
+  valSpan.style.cssText = "color:" + (isColor ? "var(--glow-string, #ce9178)" : "var(--wht)") + ";word-break:break-all;flex:1;";
   head.appendChild(valSpan);
 
   head.appendChild(sp(null, ";"));
@@ -4659,7 +4678,7 @@ function buildComputedRow(node, name, val, cs) {
 
   /* Expandable body: CSS cascade trace */
   var body = el("div");
-  body.style.cssText = "display:none;padding:2px 0 4px 26px;background:rgba(255,255,255,.02);";
+  body.style.cssText = "display:none;padding:2px 0 4px 26px;background:rgba(var(--glow-ink-rgb, 255,255,255),.02);";
   row.appendChild(body);
 
   var loaded = false;
@@ -4709,7 +4728,7 @@ function buildTraceLine(selector, source, propName, val, isWinning) {
   var top = el("div");
   top.style.cssText = "display:flex;align-items:baseline;gap:6px;font-family:var(--mono);font-size:10px;";
   var sel = sp(null, selector);
-  sel.style.cssText = "color:#dcdcaa;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+  sel.style.cssText = "color:var(--glow-function, #dcdcaa);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
   sel.title = selector;
   top.appendChild(sel);
 
@@ -4720,7 +4739,7 @@ function buildTraceLine(selector, source, propName, val, isWinning) {
 
   var rule = el("div");
   rule.style.cssText = "padding-left:8px;font-family:var(--mono);font-size:10px;" + (isWinning ? "" : "opacity:.5;text-decoration:line-through;");
-  var pn = sp(null, propName); pn.style.color = "#9cdcfe";
+  var pn = sp(null, propName); pn.style.color = "var(--glow-property, #9cdcfe)";
   var pv = sp(null, val); pv.style.color = "var(--wht)";
   rule.appendChild(pn); rule.appendChild(tx(": ")); rule.appendChild(pv); rule.appendChild(tx(";"));
   line.appendChild(rule);
@@ -4813,7 +4832,7 @@ function buildBoxModelDiagram(node, cs, rect) {
 
   /* Centro: width × height */
   var content = el("div");
-  content.style.cssText = "background:rgba(86,156,214,.25);border:1px dashed rgba(86,156,214,.6);padding:5px 12px;color:var(--wht);font-weight:600;text-align:center;min-width:60px;font-family:var(--mono);font-size:10px;line-height:1.2;";
+  content.style.cssText = "background:rgba(var(--glow-accent-rgb, 86,156,214),.25);border:1px dashed rgba(var(--glow-accent-rgb, 86,156,214),.6);padding:5px 12px;color:var(--wht);font-weight:600;text-align:center;min-width:60px;font-family:var(--mono);font-size:10px;line-height:1.2;";
   /* Final sanity check here too */
   var wText = isFinite(size.w) ? String(size.w) : "0";
   var hText = isFinite(size.h) ? String(size.h) : "0";
@@ -5355,7 +5374,7 @@ function buildSideValue(val, posCss) {
     box.appendChild(ta);
     /* Footer */
     var footer = el("div"); footer.style.cssText="display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--bdr);background:var(--bg2);flex-shrink:0;";
-    var applyBtn = el("button"); applyBtn.style.cssText="background:var(--acc);border:none;color:#1e1e1e;border-radius:4px;padding:7px 18px;font-size:12px;font-weight:700;font-family:var(--ui);cursor:pointer;";
+    var applyBtn = el("button"); applyBtn.style.cssText="background:var(--acc);border:none;color:var(--glow-on-fill, #1e1e1e);border-radius:4px;padding:7px 18px;font-size:12px;font-weight:700;font-family:var(--ui);cursor:pointer;";
     applyBtn.textContent="Apply";
     var cancelBtn = el("button"); cancelBtn.style.cssText="background:var(--bg3);border:1px solid var(--bdr);color:var(--wht);border-radius:4px;padding:7px 14px;font-size:12px;font-family:var(--ui);cursor:pointer;";
     cancelBtn.textContent="Cancel";
@@ -5452,7 +5471,7 @@ function buildSideValue(val, posCss) {
       pickCursor.style.top  = (my-10)+"px";
     }
     var r = t.getBoundingClientRect();
-    ihl.style.cssText = "position:fixed;left:"+r.left+"px;top:"+r.top+"px;width:"+r.width+"px;height:"+r.height+"px;z-index:2147483644;border:2px solid #569cd6;background:rgba(86,156,214,.1);display:block;pointer-events:none;border-radius:1px;";
+    ihl.style.cssText = "position:fixed;left:"+r.left+"px;top:"+r.top+"px;width:"+r.width+"px;height:"+r.height+"px;z-index:2147483644;border:2px solid var(--acc);background:rgba(var(--glow-accent-rgb, 86,156,214),.1);display:block;pointer-events:none;border-radius:1px;";
     itip.textContent = "";
     itip.appendChild(sp("mdt-tag", t.tagName.toLowerCase()));
     if (t.id) { itip.appendChild(sp(null,"#"+t.id)); }
@@ -5464,7 +5483,7 @@ function buildSideValue(val, posCss) {
     itip.appendChild(sz);
     var tipW=260, tipX=Math.min(Math.max(r.left,4),window.innerWidth-tipW-4);
     var tipY=r.top>60?r.top-58:r.bottom+6;
-    itip.style.cssText="position:fixed;left:"+tipX+"px;top:"+tipY+"px;display:block;z-index:2147483645;background:#1e1e1e;border:1px solid #569cd6;border-radius:4px;padding:5px 10px;font-size:11px;color:var(--wht);font-family:var(--mono);pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.6);max-width:"+tipW+"px;";
+    itip.style.cssText="position:fixed;left:"+tipX+"px;top:"+tipY+"px;display:block;z-index:2147483645;background:var(--bg);border:1px solid var(--acc);border-radius:4px;padding:5px 10px;font-size:11px;color:var(--wht);font-family:var(--mono);pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.6);max-width:"+tipW+"px;";
   }
   let pickFrame = 0;
   let pickPoint;
@@ -6057,7 +6076,7 @@ function buildSideValue(val, posCss) {
   // Mobile-specific styles
   if (IS_MOBILE) {
     wrap.style.cssText = "display:flex;flex:1;overflow:hidden;position:relative;background:var(--bg);min-height:0;";
-    gutter.style.cssText = "width:44px;flex-shrink:0;background:var(--bg1);border-right:1px solid rgba(255,255,255,.08);font-family:var(--mono);font-size:13px;line-height:1.8;color:var(--dim);text-align:right;padding:10px 6px 10px 0;overflow:hidden;user-select:none;white-space:pre;pointer-events:none;box-sizing:border-box;";
+    gutter.style.cssText = "width:44px;flex-shrink:0;background:var(--bg1);border-right:1px solid rgba(var(--glow-ink-rgb, 255,255,255),.08);font-family:var(--mono);font-size:13px;line-height:1.8;color:var(--dim);text-align:right;padding:10px 6px 10px 0;overflow:hidden;user-select:none;white-space:pre;pointer-events:none;box-sizing:border-box;";
     ta.style.cssText = "flex:1;background:var(--bg);border:none;outline:none;resize:none;font-family:var(--mono);font-size:15px;line-height:1.8;color:var(--wht);caret-color:var(--wht);padding:10px;tab-size:2;box-sizing:border-box;-webkit-appearance:none;overflow:auto;white-space:pre;min-height:0;width:100%;";
   }
 
@@ -6088,7 +6107,7 @@ function updateWorkspaceStatusBar(fakeFile) {
 
   // Download button
   var dlBtn = el("button");
-  dlBtn.style.cssText = "background:" + (fakeFile._dirty ? "var(--org)" : "transparent") + ";border:" + (fakeFile._dirty ? "none" : "1px solid rgba(255,255,255,.3)") + ";color:" + (fakeFile._dirty ? "#1e1e1e" : "#fff") + ";border-radius:3px;padding:2px 10px;font-size:11px;font-weight:700;font-family:var(--ui);cursor:pointer;-webkit-tap-highlight-color:transparent;";
+  dlBtn.style.cssText = "background:" + (fakeFile._dirty ? "var(--org)" : "transparent") + ";border:" + (fakeFile._dirty ? "none" : "1px solid rgba(255,255,255,.3)") + ";color:" + (fakeFile._dirty ? "var(--glow-on-fill, #1e1e1e)" : "#fff") + ";border-radius:3px;padding:2px 10px;font-size:11px;font-weight:700;font-family:var(--ui);cursor:pointer;-webkit-tap-highlight-color:transparent;";
   dlBtn.textContent = fakeFile._dirty ? "💾 Download" : "💾 Download";
   dlBtn.title = "Download modified file (Ctrl+S)";
   dlBtn.addEventListener("click", function() {
@@ -6222,7 +6241,7 @@ function showWorkspaceNav() {
   hdr.appendChild(lbl);
 
   var addBtn = el("button");
-  addBtn.style.cssText = "background:var(--acc);border:none;color:#1e1e1e;border-radius:3px;padding:4px 10px;font-size:11px;font-weight:700;font-family:var(--ui);cursor:pointer;-webkit-tap-highlight-color:transparent;";
+  addBtn.style.cssText = "background:var(--acc);border:none;color:var(--glow-on-fill, #1e1e1e);border-radius:3px;padding:4px 10px;font-size:11px;font-weight:700;font-family:var(--ui);cursor:pointer;-webkit-tap-highlight-color:transparent;";
   addBtn.textContent = "+ Folder";
   addBtn.title = "Add another folder to workspace";
   addBtn.addEventListener("click", pickWorkspaceFolder);
@@ -6956,7 +6975,7 @@ function renderWorkspaceTree(ws, container) {
       "",
       function() {
         ST.srcPrettyPrint = !ST.srcPrettyPrint;
-        srcPrettyBtn.style.color = ST.srcPrettyPrint ? "var(--acc)" : "#fff";
+        srcPrettyBtn.style.color = ST.srcPrettyPrint ? "var(--glow-status-active, var(--acc))" : "#fff";
         if (ST.srcActiveTab) loadSrcFile(ST.srcActiveTab, true);
       }
     ));
@@ -7745,7 +7764,7 @@ function renderWorkspaceTree(ws, container) {
     support.href = "https://mobidevtools.sourceforge.io/support.html"; support.target = "_blank"; support.rel = "noopener";
     support.textContent = "♥ Support this project";
     support.title = "MobiDevTools is free and open source — help keep it maintained";
-    support.style.cssText = "font-size:11px;font-weight:600;color:#f48fb1;font-family:var(--ui);text-decoration:none;white-space:nowrap;padding:4px 8px;";
+    support.style.cssText = "font-size:11px;font-weight:600;color:var(--pur, #f48fb1);font-family:var(--ui);text-decoration:none;white-space:nowrap;padding:4px 8px;";
     counter.appendChild(stLabel); counter.appendChild(dots); wrap.appendChild(counter);
     var supportRow = el("div");
     supportRow.style.cssText = "text-align:center;padding:4px 14px 0;flex-shrink:0;";
@@ -7757,7 +7776,7 @@ function renderWorkspaceTree(ws, container) {
 
     /* Icon with animated circle */
     var iconWrap = el("div");
-    iconWrap.style.cssText = "width:72px;height:72px;border-radius:50%;background:rgba(86,156,214,.1);border:2px solid rgba(86,156,214,.3);display:flex;align-items:center;justify-content:center;margin:0 auto 14px;animation:mdt-icon-in .4s ease;";
+    iconWrap.style.cssText = "width:72px;height:72px;border-radius:50%;background:rgba(var(--glow-accent-rgb, 86,156,214),.1);border:2px solid rgba(var(--glow-accent-rgb, 86,156,214),.3);display:flex;align-items:center;justify-content:center;margin:0 auto 14px;animation:mdt-icon-in .4s ease;";
     var iconEl = el("div"); iconEl.style.cssText="font-size:32px;line-height:1;"; iconEl.textContent=step.icon;
     iconWrap.appendChild(iconEl); card.appendChild(iconWrap);
 
@@ -7795,15 +7814,15 @@ function renderWorkspaceTree(ws, container) {
     /* Try it / action button */
     if (step.action) {
       var tryBtn = el("button");
-      tryBtn.style.cssText = "background:rgba(86,156,214,.12);border:1px solid rgba(86,156,214,.3);color:var(--acc);border-radius:4px;padding:7px 14px;font-size:12px;font-family:var(--ui);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:all .15s;flex:1;";
+      tryBtn.style.cssText = "background:rgba(var(--glow-accent-rgb, 86,156,214),.12);border:1px solid rgba(var(--glow-accent-rgb, 86,156,214),.3);color:var(--acc);border-radius:4px;padding:7px 14px;font-size:12px;font-family:var(--ui);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:all .15s;flex:1;";
       tryBtn.textContent = "▶ Try it";
-      tryBtn.addEventListener("mouseenter",function(){ tryBtn.style.background="rgba(86,156,214,.2)"; });
-      tryBtn.addEventListener("mouseleave",function(){ tryBtn.style.background="rgba(86,156,214,.12)"; });
+      tryBtn.addEventListener("mouseenter",function(){ tryBtn.style.background="rgba(var(--glow-accent-rgb, 86,156,214),.2)"; });
+      tryBtn.addEventListener("mouseleave",function(){ tryBtn.style.background="rgba(var(--glow-accent-rgb, 86,156,214),.12)"; });
       tryBtn.addEventListener("click",function(){
         step.action();
         /* Flash the button */
         tryBtn.textContent="✓ Done!"; tryBtn.style.color="var(--grn)"; tryBtn.style.borderColor="var(--grn)";
-        setTimeout(function(){ tryBtn.textContent="▶ Try it"; tryBtn.style.color="var(--acc)"; tryBtn.style.borderColor="rgba(86,156,214,.3)"; },2000);
+        setTimeout(function(){ tryBtn.textContent="▶ Try it"; tryBtn.style.color="var(--acc)"; tryBtn.style.borderColor="rgba(var(--glow-accent-rgb, 86,156,214),.3)"; },2000);
       });
       nav.appendChild(tryBtn);
     } else {
@@ -7813,7 +7832,7 @@ function renderWorkspaceTree(ws, container) {
     /* Next / Finish */
     var nextBtn = el("button");
     var isLast = guideStep === total-1;
-    nextBtn.style.cssText = "background:var(--acc);border:none;color:#1e1e1e;border-radius:4px;padding:7px 18px;font-size:12px;font-weight:700;font-family:var(--ui);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:opacity .15s;";
+    nextBtn.style.cssText = "background:var(--acc);border:none;color:var(--glow-on-fill, #1e1e1e);border-radius:4px;padding:7px 18px;font-size:12px;font-weight:700;font-family:var(--ui);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:opacity .15s;";
     nextBtn.textContent = isLast ? "🎉 Finish" : "Next →";
     nextBtn.addEventListener("click",function(){
       if (isLast) { switchTab("console"); } else { guideStep++; renderGuide(); }
@@ -7976,10 +7995,17 @@ function renderWorkspaceTree(ws, container) {
   ═══════════════════════════════════════════════════════════ */
   const pagePlugins = {};
   let pageLayer = null;
+  function applyPageLayerTheme() {
+    const colors = glowThemes[glowTheme].colors;
+    pageLayer.style.setProperty("background", colors?.bg ?? "#1e1e1e", "important");
+    pageLayer.style.setProperty("color", colors?.wht ?? "#d4d4d4", "important");
+    pageLayer.style.setProperty("color-scheme", colors?.["glow-scheme"] ?? "normal", "important");
+  }
   function ensurePageLayer() {
     if (pageLayer && pageLayer.isConnected) return pageLayer;
     pageLayer = document.createElement("mobidevtools-plugin-layer");
-    pageLayer.setAttribute("style", "all: initial !important; position: fixed !important; z-index: 2147483646 !important; display: none !important; overflow: auto !important; background: #1e1e1e !important; color: #d4d4d4 !important; font: 12px system-ui, sans-serif !important; box-sizing: border-box !important;");
+    pageLayer.setAttribute("style", "all: initial !important; position: fixed !important; z-index: 2147483646 !important; display: none !important; overflow: auto !important; font: 12px system-ui, sans-serif !important; box-sizing: border-box !important;");
+    applyPageLayerTheme();
     document.documentElement.appendChild(pageLayer);
     return pageLayer;
   }

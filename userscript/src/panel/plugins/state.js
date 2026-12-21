@@ -25,20 +25,20 @@
     .st-wrap { display:flex; flex-direction:column; flex:1; min-height:0; }
     .st-select { background:var(--bg2); color:var(--wht); border:1px solid var(--bdr); border-radius:3px; font:12px var(--ui); height:26px; max-width:180px; }
     .st-list { font:12px var(--mono); }
-    .st-row { display:flex; align-items:center; gap:8px; padding:0 8px; min-height:${"var(--touch-sm)"}; border-bottom:1px solid rgba(255,255,255,.04); cursor:pointer; -webkit-tap-highlight-color:transparent; }
-    .st-row:hover { background:rgba(255,255,255,.04); }
-    .st-row.sel { background:#094771; }
+    .st-row { display:flex; align-items:center; gap:8px; padding:0 8px; min-height:${"var(--touch-sm)"}; border-bottom:1px solid rgba(var(--glow-ink-rgb, 255,255,255),.04); cursor:pointer; -webkit-tap-highlight-color:transparent; }
+    .st-row:hover { background:rgba(var(--glow-ink-rgb, 255,255,255),.04); }
+    .st-row.sel { background:var(--glow-selected, #094771); }
     .st-row.cur { box-shadow:inset 3px 0 0 var(--org); }
     .st-row.future { opacity:.45; }
     .st-idx { color:var(--dim); width:34px; text-align:right; flex-shrink:0; }
-    .st-type { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#9cdcfe; }
+    .st-type { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--glow-property, #9cdcfe); }
     .st-row.init .st-type { color:var(--dim); }
     .st-time { color:var(--dim); font-size:10px; flex-shrink:0; }
     .st-detail { padding:6px 10px 16px; }
     .st-tabs { display:flex; gap:4px; margin:6px 0 8px; flex-wrap:wrap; }
     .st-diff { font:12px var(--mono); }
-    .st-change { padding:3px 0; border-bottom:1px solid rgba(255,255,255,.04); }
-    .st-path { color:#c586c0; margin-bottom:2px; }
+    .st-change { padding:3px 0; border-bottom:1px solid rgba(var(--glow-ink-rgb, 255,255,255),.04); }
+    .st-path { color:var(--pur); margin-bottom:2px; }
     .st-vals { display:flex; gap:6px; align-items:flex-start; flex-wrap:wrap; }
     .st-old { background:rgba(244,71,71,.12); border-radius:2px; padding:0 4px; text-decoration:line-through; text-decoration-color:rgba(244,71,71,.6); }
     .st-new { background:rgba(78,201,176,.12); border-radius:2px; padding:0 4px; }

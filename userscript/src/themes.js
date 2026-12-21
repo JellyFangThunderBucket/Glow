@@ -1,0 +1,67 @@
+const glowThemeKey = "glow:theme";
+const glowThemes = {
+  dark: { label: "Glow Dark" },
+  dracula: {
+    label: "Dracula",
+    colors: {
+      "glow-scheme": "dark",
+      bg: "#282a36", bg1: "#21222c", bg2: "#343746", bg3: "#44475a",
+      bdr: "#44475a", wht: "#f8f8f2", dim: "#a5add0",
+      acc: "#bd93f9", info: "#8be9fd", grn: "#50fa7b", yel: "#f1fa8c",
+      red: "#ff6e6e", pur: "#ff79c6", org: "#ffb86c",
+      "warn-bg": "rgba(241,250,140,.09)", "err-bg": "rgba(255,85,85,.12)",
+      "glow-ink-rgb": "248,248,242", "glow-accent-rgb": "189,147,249",
+      "glow-selected": "#44475a", "glow-strong": "#fff", "glow-on-fill": "#21222c",
+      "glow-status": "#44475a", "glow-status-active": "#e2c8ff",
+      "glow-inset": "#21222c", "glow-shadow": "rgba(0,0,0,.6)",
+      "glow-hero-start": "#44475a", "glow-hero-end": "#282a36",
+      "glow-edge": "#bd93f940", "glow-outline": "#bd93f980",
+      "glow-tag": "#ff79c6", "glow-keyword": "#ff79c6", "glow-string": "#f1fa8c",
+      "glow-number": "#bd93f9", "glow-comment": "#98a5ce", "glow-function": "#50fa7b",
+      "glow-property": "#8be9fd", "glow-regexp": "#ffb86c",
+      "glow-react": "#8be9fd", "glow-vue": "#50fa7b", "glow-angular": "#ff79c6",
+    },
+  },
+  light: {
+    label: "Chrome DevTools Light",
+    colors: {
+      "glow-scheme": "light",
+      bg: "#fff", bg1: "#f3f3f3", bg2: "#f8f9fa", bg3: "#e8eaed",
+      bdr: "#d5d9df", wht: "#202124", dim: "#5f6368",
+      acc: "#185abc", info: "#185abc", grn: "#137333", yel: "#7d5100",
+      red: "#b3261e", pur: "#7b1fa2", org: "#914400",
+      "warn-bg": "#fef7e0", "err-bg": "#fce8e6",
+      "glow-ink-rgb": "32,33,36", "glow-accent-rgb": "26,115,232",
+      "glow-selected": "#d2e3fc", "glow-strong": "#202124", "glow-on-fill": "#fff",
+      "glow-status": "#185abc", "glow-status-active": "#e4eeff",
+      "glow-inset": "#f8f9fa", "glow-shadow": "rgba(32,33,36,.24)",
+      "glow-hero-start": "#e8f0fe", "glow-hero-end": "#f8f9fa",
+      "glow-edge": "#1a73e840", "glow-outline": "#1a73e880",
+      "glow-tag": "#881280", "glow-keyword": "#aa0d91", "glow-string": "#c41a16",
+      "glow-number": "#1c00cf", "glow-comment": "#5d6c61", "glow-function": "#795e26",
+      "glow-property": "#275b85", "glow-regexp": "#9c2b24",
+      "glow-react": "#12617a", "glow-vue": "#137333", "glow-angular": "#a32255",
+    },
+  },
+};
+
+const savedGlowTheme = readSession(glowThemeKey, "dark");
+let glowTheme = typeof savedGlowTheme === "string" && Object.hasOwn(glowThemes, savedGlowTheme) ? savedGlowTheme : "dark";
+
+function setGlowTheme(theme) {
+  if (!Object.hasOwn(glowThemes, theme)) return;
+  glowTheme = theme;
+  writeSession(glowThemeKey, theme);
+}
+
+function glowThemeCSS() {
+  return Object.entries(glowThemes).flatMap(([id, { colors }]) => {
+    if (!colors) return [];
+    const declarations = Object.entries(colors).map(([name, value]) => `--${name}: ${value};`);
+    return `:host([data-glow-theme="${id}"]) {
+      ${declarations.join(" ")}
+      --glow-muted: var(--dim); --glow-popover: var(--bg1); --glow-popover-border: var(--bdr);
+      --ph-pass: var(--grn); --ph-average: var(--org); --ph-fail: var(--red); --ph-na: var(--dim);
+    }`;
+  }).join("\n");
+}

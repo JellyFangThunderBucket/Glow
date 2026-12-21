@@ -6,15 +6,15 @@ const modules = [
   "styles.js", "icons-data.js", "beautify.js", "ai.js", "inspector.js", "plugin-api.js",
   "plugins/pharos.js", "plugins/react.js", "plugins/vue.js", "plugins/angular.js", "plugins/state.js",
 ];
-const [license, runtime, privacy, network, vitals, activation, launcher, hooks, panel, ...ui] = await Promise.all([
+const [license, runtime, privacy, network, vitals, activation, themes, launcher, hooks, panel, ...ui] = await Promise.all([
   read("../LICENSE.txt"), read("src/runtime.js"), read("src/privacy.js"), read("src/network.js"), read("src/vitals.js"),
-  read("src/activation.js"), read("src/launcher.js"), read("src/panel/page-hooks.js"),
+  read("src/activation.js"), read("src/themes.js"), read("src/launcher.js"), read("src/panel/page-hooks.js"),
   read("src/panel/contentScript.js"), ...modules.map(path => read("src/panel/" + path)),
 ]);
 const header = `// ==UserScript==
 // @name         Glow
 // @namespace    Glow
-// @version      4.5.4
+// @version      4.5.5
 // @description  Glow developer tools for Safari
 // @match        http://*/*
 // @match        https://*/*
@@ -26,7 +26,7 @@ const header = `// ==UserScript==
 const bundle = [
   header, "/*", license.trimEnd(), "*/", "(() => {", '"use strict";',
   'if (window.top !== window || typeof window[Symbol.for("glow.safari.activate")] === "function") return;',
-  runtime, privacy, network, vitals, launcher,
+  runtime, privacy, network, vitals, themes, launcher,
   "function installPageHooks() {", hooks, "}",
   "function mountPanel() {", ...ui, panel, "}",
   activation, "})();", "",
