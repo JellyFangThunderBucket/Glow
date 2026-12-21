@@ -1,0 +1,11 @@
+:root { color-scheme: light; font-family: system-ui, sans-serif; background: #edf4fa; color: #172e42; }
+body { margin: 0; }
+main { max-width: 42rem; margin: auto; padding: 28px max(20px, env(safe-area-inset-left)) 36px; }
+h1 { font-size: 40px; margin: 0; }
+h2 { margin: 0; font-size: 20px; }
+p { line-height: 1.5; margin: 8px 0 16px; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; }
+button { cursor: pointer; font: inherit; padding: 8px 12px; min-height: 44px; border-radius: 8px; color: #074472; background: white; border: 1px solid #7aaacb; }
+article { margin-top: 22px; padding: 16px; border-radius: 10px; background: white; }
+article p { margin: 6px 0 0; }
+output { display: block; margin-top: 10px; }

@@ -1,0 +1,7 @@
+:root { color-scheme: dark; font-family: system-ui, sans-serif; }
+body { margin: 0; min-width: 245px; background: #1e1e1e; color: #d4d4d4; }
+main { padding: 16px; }
+h1 { margin: 0 0 12px; font-size: 20px; color: #9cdcfe; }
+button { width: 100%; min-height: 44px; border: 1px solid #569cd6; border-radius: 6px; background: #26374a; color: #fff; font: inherit; padding: 7px 12px; }
+button:focus-visible { outline: 2px solid #9cdcfe; outline-offset: 3px; }
+p { font-size: 13px; line-height: 1.45; margin: 10px 0 0; }
