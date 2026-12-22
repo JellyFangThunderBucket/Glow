@@ -1,7 +1,7 @@
 /* Glow panel, adapted from MobiDevTools 4.5.2 (MIT). */
 (function () {
   "use strict";
-  const MDT_VERSION = "4.5.5";
+  const MDT_VERSION = "4.5.6";
   const PANEL_T0 = Date.now();
 
   /* ═══════════════════════════════════════════════════════════
@@ -180,7 +180,8 @@
   const SETTINGS_KEY = "mdtSettings";
   const SET = {
     preserveLog: false, maskCredentials: false, timestamps: false, groupSim: true, logXHR: false, showNetErrors: true,
-    acHistory: true, eagerEval: true, keepHistory: true, preserveNet: false, autoBeautify: true, panelHeight: 0, lastTab: "console",
+    acHistory: true, eagerEval: true, keepHistory: true, preserveNet: false, autoBeautify: true,
+    panelHeight: 0, panelMaximized: false, lastTab: "console",
     watches: [], tabOrder: [], hiddenTabs: [], domSide: 0, aiOn: true, aiBubbles: true, aiExplain: ""
   };
   let _saveT = null;
@@ -213,7 +214,7 @@
   const root = el("div"); root.id = "mdt-root";
   const handle = el("div"); handle.id = "mdt-handle"; root.appendChild(handle);
   const topbar = el("div"); topbar.id = "mdt-topbar"; root.appendChild(topbar);
-  /* 4.3: tabs scroll on their own strip; menu / minimize / close stay pinned on the right */
+  /* Tabs scroll independently of the window controls. */
   const tabStrip = el("div"); tabStrip.id = "mdt-tabstrip"; tabStrip.setAttribute("role", "tablist"); tabStrip.setAttribute("aria-label", "Glow panels"); topbar.appendChild(tabStrip);
   const tbActions = el("div"); tbActions.id = "mdt-tbactions"; topbar.appendChild(tbActions);
   const panelsEl = el("div"); panelsEl.id = "mdt-panels"; root.appendChild(panelsEl);
@@ -244,9 +245,28 @@
   menuBtn.setAttribute("aria-haspopup", "dialog"); menuBtn.setAttribute("aria-expanded", "false");
   menuBtn.addEventListener("click", function (e) { e.stopPropagation(); toggleTabMenu(); }); tbActions.appendChild(menuBtn);
   minBtn.addEventListener("click", hidePanel); tbActions.appendChild(minBtn);
+  const maxBtn = el("button"); maxBtn.id = "mdt-maxbtn";
+  maxBtn.setAttribute("aria-controls", "mdt-panels");
+  maxBtn.addEventListener("click", () => {
+    endResize(true);
+    SET.panelMaximized = !SET.panelMaximized;
+    updateMaximizeControl();
+    flushSettings();
+    syncPanelViewport();
+  });
+  tbActions.appendChild(maxBtn);
+  updateMaximizeControl();
   const closeBtn = el("button"); closeBtn.id = "mdt-closebtn"; closeBtn.textContent = "✕";
   closeBtn.title = "Close DevTools on this page (reopen from the toolbar icon)";
   closeBtn.addEventListener("click", function () { closeDevTools(); }); tbActions.appendChild(closeBtn);
+
+  function updateMaximizeControl() {
+    const maximized = SET.panelMaximized;
+    root.classList.toggle("mdt-maximized", maximized);
+    maxBtn.title = maximized ? "Restore Glow size" : "Maximize Glow";
+    maxBtn.setAttribute("aria-label", maxBtn.title);
+    maxBtn.replaceChildren(svg(maximized ? ["M8 6h10v10", "R5,9,10,10,1"] : ["R5,5,14,14,1"]));
+  }
 
   /* ── Elements panel ── */
   const pElements = el("div","mdt-panel"); pElements.id = "p-elements"; panelsEl.appendChild(pElements);
@@ -437,7 +457,9 @@ domSide.appendChild(listenersBody);
       }
     });
     CON_SETTINGS.forEach(function (cfg) { const k = cfg[1]; ST[k] = SET[k]; if (conChecks[k]) conChecks[k].checked = !!SET[k]; });
-    if (SET.panelHeight > 150) root.style.height = Math.min(window.innerHeight * 0.94, SET.panelHeight) + "px";
+    if (SET.panelHeight > 150) root.style.height = SET.panelHeight + "px";
+    updateMaximizeControl();
+    syncPanelViewport();
     if (netPreserve) netPreserve.checked = !!SET.preserveNet;
     setMask(SET.maskCredentials);
     applyTabLayout();
@@ -1232,7 +1254,7 @@ domSide.appendChild(listenersBody);
         setPanelHeight(gesture.start < maximum * 0.8 ? maximum : maximum * 0.55, true);
       } else lastHandleTap = { kind: gesture.kind, x: gesture.x, y: gesture.y, time };
     }
-    syncKeyboard();
+    syncPanelViewport();
   }
 
   handle.tabIndex = 0;
@@ -1308,7 +1330,7 @@ domSide.appendChild(listenersBody);
     event.preventDefault();
     setPanelHeight(size);
   });
-  handle.title = "Drag to resize · double-tap to maximize / restore";
+  handle.title = "Drag to resize · double-tap to change height";
 
   /* ═══════════════════════════════════════════════════════════
      PANEL SHOW/HIDE
@@ -1323,7 +1345,7 @@ domSide.appendChild(listenersBody);
     root.inert = false;
     fab.style.display = "none";
     mdtCloseToast.classList.remove("on");
-    syncKeyboard();
+    syncPanelViewport();
     updateSel();
     applyBodyPadding();
     if (!wasVisible) {
@@ -2696,8 +2718,8 @@ function closeDevTools(silent) {
   replEl.addEventListener("keyup", caretMoved);
   replEl.addEventListener("click", caretMoved);
   replEl.addEventListener("scroll", function () { replEl.scrollTop = 0; });
-  replEl.addEventListener("focus", function () { replWrap.classList.add("kb"); syncKeyboard(); });
-  replEl.addEventListener("blur", function () { setTimeout(function () { if (SHADOW.activeElement !== replEl) { hideAC(); refreshEd(); replWrap.classList.remove("kb"); syncKeyboard(); } }, 150); });
+  replEl.addEventListener("focus", function () { replWrap.classList.add("kb"); syncPanelViewport(); });
+  replEl.addEventListener("blur", function () { setTimeout(function () { if (SHADOW.activeElement !== replEl) { hideAC(); refreshEd(); replWrap.classList.remove("kb"); syncPanelViewport(); } }, 150); });
   /* autoHRepl keeps its name for the callers that set the value directly */
   function autoHRepl() { ST.hidx = -1; hideAC(); refreshEd(); keepCaretVisible(); schedPreview(); }
   function isIncomplete(code) {
@@ -2705,33 +2727,67 @@ function closeDevTools(silent) {
     return sc.depth > 0 || sc.unterminated;
   }
 
-  /* On a phone the prompt stays above the on-screen keyboard. */
+  /* Safari can pan and shrink the visual viewport independently of the layout
+     viewport when its keyboard or browser controls move. */
   let viewportFrame = 0;
-  function syncKeyboard() {
-    if (!IS_MOBILE || viewportFrame) return;
+  let unfocusedViewport;
+  let lastSourceEditor;
+  let lastSourceEditorHeight = 0;
+  function syncPanelViewport() {
+    if (viewportFrame) return;
     viewportFrame = requestAnimationFrame(() => {
       viewportFrame = 0;
-      if (resizeGesture) return;
+      if (!visible || resizeGesture) return;
       const vv = window.visualViewport;
-      if (!vv || Math.abs(vv.scale - 1) > 0.025) return;
-      const focused = SHADOW.activeElement?.matches("input, textarea, [contenteditable=true]");
-      const offset = Math.max(0, Math.round(innerHeight - vv.height - vv.offsetTop));
-      root.style.bottom = offset + "px";
-      root.style.setProperty("--glow-view-height", Math.floor(vv.height * 0.94) + "px");
-      root.style.setProperty("--glow-view-min", Math.min(200, Math.floor(vv.height * 0.8)) + "px");
-      root.classList.toggle("glow-keyboard", Boolean(focused && offset >= 72));
-      if (focused && SHADOW.activeElement === replEl) keepCaretVisible();
-      if (visible) { updateSel(); if (ST.activeTab === "ua") renderUA(); }
+      const height = vv?.height || innerHeight;
+      const top = vv?.offsetTop || 0;
+      const active = SHADOW.activeElement;
+      const focused = active?.matches("input, textarea, [contenteditable=true]");
+      const unzoomedHeight = height * (vv?.scale || 1);
+      if (!focused) unfocusedViewport = { width: innerWidth, height: unzoomedHeight };
+      const referenceHeight = unfocusedViewport?.width === innerWidth ? unfocusedViewport.height : innerHeight;
+      const keyboard = IS_MOBILE && Boolean(focused) && Math.max(innerHeight, referenceHeight) - unzoomedHeight >= 72;
+      const sourceEditor = active?.matches(".mdt-snip-ta") ? active : null;
+      const compactEditing = IS_MOBILE && Boolean(sourceEditor) && (keyboard || height < 420);
+
+      root.style.setProperty("--glow-view-top", top + "px");
+      root.style.setProperty("--glow-view-left", (vv?.offsetLeft || 0) + "px");
+      root.style.setProperty("--glow-view-width", (vv?.width || innerWidth) + "px");
+      root.style.setProperty("--glow-view-bottom", Math.max(0, innerHeight - top - height) + "px");
+      root.style.setProperty("--glow-view-full-height", height + "px");
+      root.style.setProperty("--glow-view-height", Math.floor(height * 0.94) + "px");
+      root.style.setProperty("--glow-view-min", Math.floor(Math.min(200, height * 0.8)) + "px");
+      root.classList.toggle("glow-keyboard", keyboard);
+      root.classList.toggle("glow-source-editing", compactEditing);
+
+      if (active === replEl) keepCaretVisible();
+      if (sourceEditor) {
+        const editorHeight = sourceEditor.clientHeight;
+        if (sourceEditor !== lastSourceEditor || editorHeight < lastSourceEditorHeight) keepSourceCaretVisible(sourceEditor);
+        lastSourceEditorHeight = editorHeight;
+      }
+      lastSourceEditor = sourceEditor;
+      if (!keyboard && !compactEditing && root.offsetHeight !== desiredSpacerHeight) applyBodyPadding();
+      updateSel();
+      if (ST.activeTab === "ua") renderUA();
     });
   }
-  if (IS_MOBILE && window.visualViewport) {
-    window.visualViewport.addEventListener("resize", syncKeyboard, { passive: true });
-    window.visualViewport.addEventListener("scroll", syncKeyboard, { passive: true });
-    window.addEventListener("resize", syncKeyboard, { passive: true });
-    SHADOW.addEventListener("focusin", syncKeyboard);
-    SHADOW.addEventListener("focusout", syncKeyboard);
-    syncKeyboard();
+  function keepSourceCaretVisible(editor) {
+    if (editor.selectionStart !== editor.selectionEnd || !editor.clientHeight) return;
+    const style = getComputedStyle(editor);
+    const lineHeight = parseFloat(style.lineHeight);
+    const line = editor.value.slice(0, editor.selectionStart).split("\n").length - 1;
+    const top = parseFloat(style.paddingTop) + line * lineHeight;
+    if (top < editor.scrollTop) editor.scrollTop = top;
+    else if (top + lineHeight > editor.scrollTop + editor.clientHeight) {
+      editor.scrollTop = top + lineHeight - editor.clientHeight;
+    }
   }
+  window.visualViewport?.addEventListener("resize", syncPanelViewport, { passive: true });
+  window.visualViewport?.addEventListener("scroll", syncPanelViewport, { passive: true });
+  window.addEventListener("resize", syncPanelViewport, { passive: true });
+  SHADOW.addEventListener("focusin", syncPanelViewport);
+  SHADOW.addEventListener("focusout", syncPanelViewport);
   /* Key row for phones: what a soft keyboard hides, one tap away. */
   [["Tab", "tab"], ["↑", "up"], ["↓", "down"], ["←", "left"], ["→", "right"], "(", ")", "{", "}", "[", "]", "\"", "'", "`", ".", "=", ";", ",", ":", "=>", "$", "!", "?", "+", "-", "*", "/", "<", ">", "&", "|"].forEach(function (k) {
     const lab = Array.isArray(k) ? k[0] : k, act = Array.isArray(k) ? k[1] : null;
@@ -5925,15 +5981,11 @@ function buildSideValue(val, posCss) {
   srcCode.textContent = ""; srcCode.classList.remove("mdt-virt"); _srcView = null;
   updateSnippetStatusBar(snip);
 
-  /* Forza l'editor wrap ad avere dimensione */
-  srcEditorWrap.style.cssText = "flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden;background:var(--bg);";
-  srcEditorEl.style.cssText  = "flex:1;display:flex;flex-direction:column;min-height:200px;overflow:hidden;-webkit-overflow-scrolling:touch;";
-  srcCode.style.cssText      = "flex:1;display:flex;flex-direction:column;min-height:200px;overflow:hidden;";
-
   var wrap = el("div", "mdt-snip-editor-wrap");
   var gutter = el("div", "mdt-snip-gutter");
-  var hlDiv = el("div", "mdt-snip-hl"); hlDiv.style.display = "none";
   var ta = el("textarea", "mdt-snip-ta");
+  ta.setAttribute("aria-label", "Snippet code");
+  ta.wrap = "off";
   ta.value = snip.code;
   ta.spellcheck = false;
   ta.setAttribute("autocorrect", "off");
@@ -5967,22 +6019,11 @@ function buildSideValue(val, posCss) {
     }
   });
 
-  /* wrap/gutter/textarea styles — always with explicit flex and min-height */
-  wrap.style.cssText = "display:flex;flex:1 1 auto;overflow:hidden;background:var(--bg);min-height:200px;position:relative;";
-  gutter.style.cssText = "width:" + (IS_MOBILE ? "44px" : "40px") + ";flex-shrink:0;background:var(--bg1);border-right:1px solid var(--bdr);font-family:var(--mono);font-size:" + (IS_MOBILE ? "13px" : "11px") + ";line-height:" + (IS_MOBILE ? "1.8" : "1.6") + ";color:var(--dim);text-align:right;padding:" + (IS_MOBILE ? "10px 6px 10px 0" : "8px 6px 8px 0") + ";overflow:hidden;user-select:none;white-space:pre;pointer-events:none;box-sizing:border-box;";
-  ta.style.cssText = "flex:1 1 auto;background:var(--bg);border:none;outline:none;resize:none;font-family:var(--mono);font-size:" + (IS_MOBILE ? "16px" : "12px") + ";line-height:" + (IS_MOBILE ? "1.8" : "1.6") + ";color:var(--wht);caret-color:var(--wht);padding:" + (IS_MOBILE ? "10px" : "8px") + ";tab-size:2;box-sizing:border-box;-webkit-appearance:none;overflow:auto;white-space:pre;min-height:200px;width:100%;";
-
-  wrap.appendChild(gutter);
-  wrap.appendChild(hlDiv);
-  wrap.appendChild(ta);
+  wrap.append(gutter, ta);
   srcCode.appendChild(wrap);
-
   syncGutter();
-
-  /* Focus after a short delay to avoid problems with the on-screen keyboard */
-  setTimeout(function() {
-    try { ta.focus(); } catch (e) {}
-  }, IS_MOBILE ? 200 : 50);
+  // On phones, let the user tap the visible editor to open the keyboard.
+  if (!IS_MOBILE) ta.focus({ preventScroll: true });
 }
 
   function renderWorkspaceEditor(fakeFile) {
@@ -6020,8 +6061,9 @@ function buildSideValue(val, posCss) {
   // Wrapper editor: gutter + textarea
   var wrap = el("div", "mdt-snip-editor-wrap");
   var gutter = el("div", "mdt-snip-gutter");
-  var hlDiv = el("div", "mdt-snip-hl"); hlDiv.style.display = "none";
   var ta = el("textarea", "mdt-snip-ta");
+  ta.setAttribute("aria-label", "Workspace file");
+  ta.wrap = "off";
   ta.value = fileObj.content;
   ta.spellcheck = false;
   ta.setAttribute("autocorrect", "off");
@@ -6073,22 +6115,10 @@ function buildSideValue(val, posCss) {
     }
   });
 
-  // Mobile-specific styles
-  if (IS_MOBILE) {
-    wrap.style.cssText = "display:flex;flex:1;overflow:hidden;position:relative;background:var(--bg);min-height:0;";
-    gutter.style.cssText = "width:44px;flex-shrink:0;background:var(--bg1);border-right:1px solid rgba(var(--glow-ink-rgb, 255,255,255),.08);font-family:var(--mono);font-size:13px;line-height:1.8;color:var(--dim);text-align:right;padding:10px 6px 10px 0;overflow:hidden;user-select:none;white-space:pre;pointer-events:none;box-sizing:border-box;";
-    ta.style.cssText = "flex:1;background:var(--bg);border:none;outline:none;resize:none;font-family:var(--mono);font-size:15px;line-height:1.8;color:var(--wht);caret-color:var(--wht);padding:10px;tab-size:2;box-sizing:border-box;-webkit-appearance:none;overflow:auto;white-space:pre;min-height:0;width:100%;";
-  }
-
-  wrap.appendChild(gutter);
-  wrap.appendChild(hlDiv);
-  wrap.appendChild(ta);
+  wrap.append(gutter, ta);
   srcCode.appendChild(wrap);
-  srcCode.style.cssText = "display:flex;flex:1;flex-direction:column;min-height:0;overflow:hidden;";
   syncGutter();
-
-  if (IS_MOBILE) setTimeout(function() { ta.focus(); }, 100);
-  else ta.focus();
+  if (!IS_MOBILE) ta.focus({ preventScroll: true });
 }
 
 function updateWorkspaceStatusBar(fakeFile) {
@@ -6531,7 +6561,6 @@ function renderWorkspaceTree(ws, container) {
           srcNav.classList.add("collapsed");
           if (typeof srcNavToggle !== "undefined") srcNavToggle.classList.remove("on");
         }
-        srcCode.style.cssText = "";
         renderSrcCode(f.content, fakeFile.type, fakeUrl);
         updateStatusBar(fakeFile, f.content);
       }
@@ -6554,9 +6583,6 @@ function renderWorkspaceTree(ws, container) {
       srcNav.classList.add("collapsed");
       if (typeof srcNavToggle !== "undefined") srcNavToggle.classList.remove("on");
     }
-    /* Reset the editor styles: the snippet editor switches them to a
-       non-scrolling layout (this used to leave page files unscrollable/blank). */
-    srcCode.style.cssText = ""; srcEditorEl.style.cssText = ""; srcEditorWrap.style.cssText = "";
     loadSrcFile(f, false);
   }
 
@@ -6577,7 +6603,7 @@ function renderWorkspaceTree(ws, container) {
         }
         renderFileTabs();
       });
-      tab.addEventListener("click", () => { ST.srcActiveTab=f; renderFileTabs(); srcCode.style.cssText = ""; srcEditorEl.style.cssText = ""; srcEditorWrap.style.cssText = ""; loadSrcFile(f,false); });
+      tab.addEventListener("click", () => { ST.srcActiveTab=f; renderFileTabs(); loadSrcFile(f,false); });
       srcFileTabs.appendChild(tab);
     });
   }
@@ -6613,7 +6639,6 @@ function renderWorkspaceTree(ws, container) {
       if (snippet) { renderSnippetCode(snippet); return; }
     }
     if (f.isWorkspace) {
-      srcCode.style.cssText = "";
       renderWorkspaceEditor(f);
       return;
     }

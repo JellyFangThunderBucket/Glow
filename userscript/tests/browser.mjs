@@ -262,6 +262,132 @@ try {
     } finally { await themedPage.close(); }
   });
 
+  await scenario("Maximize fills the viewport and restores the docked height after rotation, minimizing and reload", async () => {
+    const { page: maxPage, errors: maxErrors } = await setup();
+    const controls = ui(maxPage);
+    const panelHeight = () => maxPage.evaluate(() => glowPanel.querySelector("#mdt-root").offsetHeight);
+    const maxLayout = () => maxPage.waitForFunction(() => {
+      const root = glowPanel.querySelector("#mdt-root");
+      const rect = root.getBoundingClientRect();
+      const { width, height, offsetTop, offsetLeft } = visualViewport;
+      return root.matches(".open.mdt-maximized") && Math.abs(rect.top - offsetTop) < 1 &&
+        Math.abs(rect.left - offsetLeft) < 1 && Math.abs(rect.height - height) < 1 && Math.abs(rect.width - width) < 1;
+    });
+    try {
+      await launch(maxPage);
+      await maxPage.evaluate(() => glowPanel.querySelector("#mdt-handle")
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp" })));
+      const dockedHeight = await panelHeight();
+      await tapControl(maxPage, "#mdt-maxbtn");
+      await maxLayout();
+      assert.equal(await maxPage.evaluate(() => glowPanel.querySelector("#mdt-maxbtn").ariaLabel), "Restore Glow size");
+      await controls.tab("elements");
+      await controls.click(".mdt-pick-btn");
+      assert.ok(await panelHeight() < 100);
+      await controls.click("#mdt-pickbar-cancel");
+      await maxLayout();
+      await maxPage.setViewportSize({ width: 956, height: 440 });
+      await maxLayout();
+      await tapControl(maxPage, "#mdt-minbtn");
+      await tapControl(maxPage, "#mdt-fab");
+      await maxLayout();
+      await maxPage.reload();
+      await maxLayout();
+      await maxPage.setViewportSize({ width: 440, height: 956 });
+      await maxLayout();
+      await tapControl(maxPage, "#mdt-maxbtn");
+      assert.equal(await panelHeight(), dockedHeight);
+      assert.equal(await maxPage.evaluate(() => glowPanel.querySelector("#mdt-maxbtn").ariaLabel), "Maximize Glow");
+      assert.deepEqual(maxErrors, []);
+    } finally { await maxPage.close(); }
+  });
+
+  await scenario("Snippet selection and text input stay visible in a shrunken and panned keyboard viewport", async () => {
+    const { page: editPage, errors: editErrors } = await setup();
+    const controls = ui(editPage);
+    const setVisualViewport = metrics => editPage.evaluate(metrics => {
+      for (const [name, value] of Object.entries(metrics)) {
+        Object.defineProperty(visualViewport, name, { configurable: true, value });
+      }
+      visualViewport.dispatchEvent(new Event("resize"));
+      visualViewport.dispatchEvent(new Event("scroll"));
+    }, metrics);
+    const selection = () => editPage.evaluate(() => {
+      const editor = glowPanel.querySelector(".mdt-snip-ta");
+      return editor.value.slice(editor.selectionStart, editor.selectionEnd);
+    });
+    const keyboardLayout = () => editPage.waitForFunction(() => {
+      const root = glowPanel.querySelector("#mdt-root");
+      const editor = glowPanel.querySelector(".mdt-snip-ta");
+      const rect = editor.getBoundingClientRect();
+      const { offsetTop, offsetLeft, width, height } = visualViewport;
+      const inside = rect.top >= offsetTop && rect.bottom <= offsetTop + height + 1 &&
+        rect.left >= offsetLeft && rect.right <= offsetLeft + width + 1;
+      return root.matches(".glow-keyboard.glow-source-editing") && inside && rect.height >= 65 &&
+        glowPanel.activeElement === editor && getComputedStyle(glowPanel.querySelector("#mdt-src-nav")).display === "none";
+    });
+    try {
+      await launch(editPage);
+      await controls.tab("sources");
+      await controls.clickText("Snippets", "#mdt-src-subtabs button");
+      await tapControl(editPage, "#mdt-snippets-new-btn");
+      const dockedHeight = await editPage.evaluate(() => glowPanel.querySelector("#mdt-root").offsetHeight);
+      await tapControl(editPage, ".mdt-snip-ta");
+
+      const initial = Array.from({ length: 40 }, (_, i) => "// Line " + i).join("\n");
+      await controls.edit(".mdt-snip-ta", initial);
+      await editPage.evaluate(() => {
+        const editor = glowPanel.querySelector(".mdt-snip-ta");
+        editor.setSelectionRange(0, 9);
+      });
+      await setVisualViewport({ height: 520, offsetTop: 400 });
+      await keyboardLayout();
+      assert.equal(await selection(), "// Line 0");
+      await setVisualViewport({ width: 360, height: 265, offsetTop: 450, offsetLeft: 50, scale: 1.15 });
+      await keyboardLayout();
+      assert.equal(await selection(), "// Line 0");
+      if (engine === "chromium") {
+        await editPage.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+        await editPage.keyboard.press("Control+c");
+        assert.equal(await editPage.evaluate(() => navigator.clipboard.readText()), "// Line 0");
+        await editPage.evaluate(() => navigator.clipboard.writeText("// Pasted"));
+        await editPage.keyboard.press("Control+v");
+      } else {
+        await editPage.keyboard.insertText("// Pasted");
+      }
+      await editPage.waitForFunction(() => glowPanel.querySelector(".mdt-snip-ta").value.startsWith("// Pasted\n// Line 1"));
+      await editPage.evaluate(() => {
+        const editor = glowPanel.querySelector(".mdt-snip-ta");
+        editor.setSelectionRange(editor.value.length, editor.value.length);
+      });
+      await setVisualViewport({ width: 360, height: 180, offsetTop: 410, offsetLeft: 50, scale: 1.15 });
+      await keyboardLayout();
+      assert.equal(await editPage.evaluate(() => {
+        const editor = glowPanel.querySelector(".mdt-snip-ta");
+        return editor.scrollTop + editor.clientHeight >= editor.scrollHeight - 11;
+      }), true);
+      await setVisualViewport({ width: 440, height: 956, offsetTop: 0, offsetLeft: 0, scale: 1 });
+      await editPage.waitForFunction(height => {
+        const root = glowPanel.querySelector("#mdt-root");
+        const nav = glowPanel.querySelector("#mdt-src-nav");
+        return !root.matches(".glow-source-editing, .glow-keyboard") && root.offsetHeight === height && nav.offsetHeight > 0;
+      }, dockedHeight);
+      await editPage.evaluate(() => glowPanel.querySelector(".mdt-snip-ta").blur());
+      await controls.click(".mdt-snippet-item");
+      assert.equal(await editPage.evaluate(() => glowPanel.querySelector(".mdt-snip-ta").value), initial.replace("// Line 0", "// Pasted"));
+      await tapControl(editPage, "#mdt-maxbtn");
+      await tapControl(editPage, ".mdt-snip-ta");
+      await setVisualViewport({ height: 410, offsetTop: 410 });
+      await keyboardLayout();
+      await setVisualViewport({ height: 956, offsetTop: 0 });
+      await editPage.waitForFunction(() => {
+        const root = glowPanel.querySelector("#mdt-root");
+        return root.matches(".mdt-maximized:not(.glow-source-editing)") && root.offsetHeight === 956;
+      });
+      assert.deepEqual(editErrors, []);
+    } finally { await editPage.close(); }
+  });
+
   await scenario("Resize owns its touch sequence and keeps the page anchored at the bottom", async () => {
     const fixture = await setup();
     const resizePage = fixture.page;

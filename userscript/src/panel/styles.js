@@ -25,7 +25,7 @@
   ${glowThemeCSS()}
   #mdt-root,#mdt-root * { box-sizing:border-box; }
   #mdt-root {
-    position:fixed; bottom:0; left:0; right:0;
+    position:fixed; bottom:var(--glow-view-bottom, 0px); left:var(--glow-view-left, 0px); width:var(--glow-view-width, 100%);
     padding-inline:env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
     height:${IS_IOS ? "60dvh" : "55dvh"}; min-height:min(80dvh, var(--glow-view-min, 200px)); max-height:min(94dvh, var(--glow-view-height, 94dvh));
     background:var(--bg); border-top:1px solid var(--bdr);
@@ -39,6 +39,12 @@
   }
   #mdt-root.open { transform:translateY(0); }
   #mdt-root:not(.open) { box-shadow:none; visibility:hidden; }
+  #mdt-root:is(.mdt-maximized, .glow-source-editing):not(.mdt-picking) {
+    top:var(--glow-view-top, 0px); bottom:auto;
+    height:var(--glow-view-full-height, 100dvh) !important; min-height:0; max-height:none;
+    padding-top:min(env(safe-area-inset-top, 0px), calc(var(--glow-view-full-height, 100dvh) * .15));
+  }
+  #mdt-root:is(.mdt-maximized, .glow-source-editing) #mdt-handle { display:none; }
 
 
 
@@ -88,6 +94,12 @@
     flex-shrink:0; transition:color .15s; -webkit-tap-highlight-color:transparent;
   }
   #mdt-minbtn:hover { color:var(--acc); }
+  #mdt-maxbtn {
+    display:grid; place-items:center; flex-shrink:0; width:${IS_MOBILE ? "40px" : "30px"};
+    padding:0; border:0; background:none; color:var(--dim); cursor:pointer; -webkit-tap-highlight-color:transparent;
+  }
+  #mdt-maxbtn svg { width:16px; height:16px; }
+  #mdt-maxbtn:hover, #mdt-root.mdt-maximized #mdt-maxbtn { color:var(--acc); }
   #mdt-closebtn { padding:0 ${IS_MOBILE ? "16px" : "12px"}; background:transparent; border:none;
     cursor:pointer; color:var(--dim); font-size:16px; line-height:${IS_MOBILE ? "38px" : "var(--tab-h)"};
     flex-shrink:0; transition:color .15s; -webkit-tap-highlight-color:transparent;
@@ -918,32 +930,30 @@
   .mdt-snip-editor-wrap {
     display:flex; flex:1; overflow:hidden; background:var(--bg);
     min-height:0; position:relative;
+    --source-line-height:${IS_MOBILE ? "27px" : "20px"};
+    --source-padding:${IS_MOBILE ? "10px" : "8px"};
   }
   /* Line numbers gutter */
   .mdt-snip-gutter {
     width:${IS_MOBILE ? "44px" : "40px"}; flex-shrink:0; background:var(--bg1);
     border-right:1px solid var(--bdr);
     font-family:var(--mono); font-size:${IS_MOBILE ? "13px" : "11px"};
-    line-height:${IS_MOBILE ? "1.8" : "1.6"};
+    line-height:var(--source-line-height);
     color:var(--dim); text-align:right;
-    padding:${IS_MOBILE ? "10px 6px 10px 0" : "8px 6px 8px 0"};
+    padding:var(--source-padding) 6px var(--source-padding) 0;
     overflow:hidden; box-sizing:border-box; user-select:none;
     white-space:pre; pointer-events:none;
   }
-  /* The highlighted preview layer — hidden, not used */
-  .mdt-snip-hl { display:none; }
-  /* The textarea — visible, full color, the ONLY input area */
   .mdt-snip-ta {
-    flex:1; background:var(--bg); border:none; outline:none; resize:none;
-    font-family:var(--mono); font-size:${IS_MOBILE ? "14px" : "12px"};
-    line-height:${IS_MOBILE ? "1.8" : "1.6"};
+    flex:1; margin:0; background:var(--bg); border:none; outline:none; resize:none;
+    font-family:var(--mono); font-size:${IS_MOBILE ? "16px" : "12px"};
+    line-height:var(--source-line-height);
     color:var(--wht); caret-color:var(--wht);
-    padding:${IS_MOBILE ? "10px 10px 10px 50px" : "8px 8px 8px 50px"};
+    padding:var(--source-padding);
     tab-size:2; box-sizing:border-box;
     -webkit-appearance:none; scrollbar-width:thin; overflow:auto;
-    white-space:pre; min-height:0; width:100%;
-    /* iPhone Safari: prevent zoom on focus */
-    font-size:max(${IS_MOBILE ? "14px" : "12px"}, 16px);
+    white-space:pre; min-width:0; min-height:0; width:100%;
+    user-select:text; -webkit-user-select:text;
   }
   .mdt-snip-ta::-webkit-scrollbar { width:6px; height:6px; }
   .mdt-snip-ta::-webkit-scrollbar-thumb { background:var(--bg3); }
@@ -1032,6 +1042,9 @@
     font-size:${IS_MOBILE ? "12px" : "12px"}; line-height:1.6; white-space:pre;
     overflow-x:auto; tab-size:2; min-height:100%;
     display:flex; flex-direction:column;
+  }
+  #mdt-src-editor:has(.mdt-snip-ta), #mdt-src-code:has(.mdt-snip-ta) {
+    display:flex; flex:1; flex-direction:column; min-height:0; overflow:hidden;
   }
   #mdt-src-code-empty {
     display:flex; align-items:center; justify-content:center;
@@ -1123,50 +1136,14 @@
   }
   ` : ""}
 
-  /* ═══ FIX iPhone Safari: Snippets ═══ */
+  /* Leave room for the editor below the mobile Sources panes. */
   ${IS_MOBILE ? `
-  /* The editor wrap needs a min-height so its flex children do not collapse */
-  #mdt-src-editor-wrap {
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  /* The inner editor div must be able to grow */
-  #mdt-src-editor {
-    flex: 1 1 auto;
-    min-height: 250px;
-    display: flex;
-    flex-direction: column;
-  }
-  /* srcCode (the snippet wrap container) must fill the editor */
-  #mdt-src-code {
-    flex: 1 1 auto;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  /* Wrap dell'editor snippet */
-  .mdt-snip-editor-wrap {
-    flex: 1 1 auto;
-    min-height: 250px;
-    display: flex;
-  }
-  /* Textarea snippet */
-  .mdt-snip-ta {
-    flex: 1 1 auto;
-    min-height: 250px;
-    font-size: 16px;
-    -webkit-text-size-adjust: 100%;
-  }
-  /* Gutter line numbers visibile */
-  .mdt-snip-gutter {
-    flex-shrink: 0;
-  }
-  /* Snippet list when the nav acts as the snippet panel */
-  #mdt-src-nav:not(.collapsed) #mdt-snippets-nav {
-    height: 100%;
-    display: flex;
-    flex-direction: column;
+  #mdt-src-editor-wrap { min-height:0; }
+  #mdt-src-split:has(.mdt-snip-ta) #mdt-src-nav { max-height:38%; }
+  #mdt-src-split:has(.mdt-snip-ta) #mdt-src-dbg { max-height:24%; }
+  #mdt-root.glow-source-editing :is(#mdt-src-subtabs, #mdt-src-mobile-bar,
+    #mdt-src-nav, #mdt-src-dbg, #mdt-src-filetabs) {
+    display:none;
   }
   #mdt-snippets-list {
     flex: 1 1 auto;
@@ -1457,10 +1434,6 @@
   #mdt-itip { position:fixed; pointer-events:none; z-index:2147483645; background:var(--bg); border:1px solid var(--glow-outline, #569cd680); border-radius:4px; padding:4px 8px; font-size:11px; color:var(--wht); display:none; font-family:var(--mono); max-width:280px; }
 
   /* iPhone Safari: ensure keyboard doesn't overlap */
-  @supports (-moz-appearance:none) {
-    #mdt-root { bottom:0; }
-  }
-
   /* ═══ PERF: containment & reduced motion ═══
      Limits the blast radius of reflow/repaint in the main panels.
      On slow devices this greatly reduces the cost of scrolling the
