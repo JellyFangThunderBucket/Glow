@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Glow
 // @namespace    Glow
-// @version      4.5.7
+// @version      4.5.8
 // @description  Glow developer tools for Safari
 // @match        http://*/*
 // @match        https://*/*
@@ -116,8 +116,7 @@ const settings = {
   async set(values) {
     for (const [key, value] of Object.entries(values)) {
       if (key === "mdtSettings") {
-        // Watch expressions and snippets may contain private source or credentials.
-        // Keep them in the document only. Only visual preferences persist here.
+        // Watch expressions can contain private data. Persist only visual preferences here.
         const { watches, ...preferences } = value;
         memory.set("watches", watches);
         writeSession(preferencesKey, preferences);
@@ -2196,6 +2195,8 @@ function mountPanel() {
   #mdt-snippets-nav-hdr span { font-size:10px; font-weight:600; color:var(--dim); font-family:var(--ui); text-transform:uppercase; letter-spacing:.06em; }
   #mdt-snippets-new-btn { background:transparent; border:none; color:var(--acc); cursor:pointer; font-size:18px; line-height:1; padding:0 2px; -webkit-tap-highlight-color:transparent; }
   #mdt-snippets-new-btn:hover { color:var(--wht); }
+  #mdt-snippet-save-status { padding:4px 8px; font:11px/1.35 var(--ui); color:var(--dim); flex-shrink:0; }
+  #mdt-snippet-save-status.warn { color:var(--org); }
   #mdt-snippets-list { flex:1; overflow-y:auto; scrollbar-width:thin; }
   .mdt-snippet-item {
     display:flex; align-items:center; gap:5px; padding:3px 8px;
@@ -7615,7 +7616,7 @@ function mountPanel() {
 /* Glow panel, adapted from MobiDevTools 4.5.2 (MIT). */
 (function () {
   "use strict";
-  const MDT_VERSION = "4.5.7";
+  const MDT_VERSION = "4.5.8";
   const PANEL_T0 = Date.now();
 
   /* ═══════════════════════════════════════════════════════════
@@ -13539,11 +13540,57 @@ function buildSideValue(val, posCss) {
      SNIPPETS — create/edit/run/persist JS snippets
   ════════════════════════════════════════════════════ */
 
-  /* Snippets are global (extension storage), like Chrome's — loaded at boot.
-     Older versions kept them in each site's localStorage: they are migrated
-     the first time MobiDevTools runs on that site, then removed from the page. */
-  function saveSnippets() {
-    try { glowRuntime.settings.set({ mdtSnippets: ST.snippets }).catch(function(){}); } catch(e){}
+  const snippetKeyPrefix = "glow:snippet:";
+  let snippetReadFailed = false;
+
+  function readSavedSnippet(key) {
+    let saved;
+    try { saved = JSON.parse(localStorage.getItem(key)); } catch (error) {
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    }
+    if (!saved || typeof saved.name !== "string" || typeof saved.code !== "string") return null;
+    return { id: key.slice(snippetKeyPrefix.length), name: saved.name, code: saved.code, persisted: true };
+  }
+
+  function loadSavedSnippets() {
+    try {
+      return Object.keys(localStorage).filter(key => key.startsWith(snippetKeyPrefix))
+        .sort().map(readSavedSnippet).filter(Boolean);
+    } catch {
+      snippetReadFailed = true;
+      return [];
+    }
+  }
+
+  function saveSnippet(snip, changes = {}) {
+    Object.assign(snip, changes);
+    const hadPendingChanges = Boolean(snip.pending);
+    snip.pending = { ...snip.pending, ...changes };
+    try {
+      // Read the current record so an edit in one tab preserves a separate rename in another.
+      const key = snippetKeyPrefix + snip.id;
+      const previous = readSavedSnippet(key);
+      if (snip.persisted && !previous) throw new Error("The saved copy was removed from this site.");
+      const { name, code } = { ...(previous || snip), ...snip.pending };
+      localStorage.setItem(key, JSON.stringify({ name, code }));
+      snip.persisted = true;
+      snip.pending = null;
+    } catch (error) {
+      if (!hadPendingChanges) toast("Could not save this snippet: " + error.message);
+    }
+    updateSnippetSaveStatus();
+  }
+
+  function updateSnippetSaveStatus() {
+    const status = $q("#mdt-snippet-save-status");
+    if (!status) return;
+    const unsaved = ST.snippets.some(snip => snip.pending);
+    const message = unsaved ? "Unsaved changes will be lost when you leave this page." :
+      snippetReadFailed ? "Could not load saved snippets from this site." :
+      "Saves on this site. Site scripts can read saved snippets.";
+    if (status.textContent !== message) status.textContent = message;
+    status.classList.toggle("warn", unsaved || snippetReadFailed);
   }
 
   function genSnipId() { return "snip_"+ Date.now() + "_" + Math.random().toString(36).slice(2,6); }
@@ -13566,6 +13613,11 @@ function buildSideValue(val, posCss) {
     var newBtn = el("button"); newBtn.id="mdt-snippets-new-btn"; newBtn.textContent="+"; newBtn.title="New snippet";
     newBtn.addEventListener("click", function(){ createSnippet(); });
     hdr.appendChild(newBtn);
+    const status = el("div");
+    status.id = "mdt-snippet-save-status";
+    status.setAttribute("role", "status");
+    navWrap.appendChild(status);
+    updateSnippetSaveStatus();
 
     /* List */
     var list = el("div"); list.id="mdt-snippets-list"; navWrap.appendChild(list);
@@ -13596,7 +13648,7 @@ function buildSideValue(val, posCss) {
       var nm = el("span","snip-name"); nm.textContent=snip.name; nm.title=snip.name;
       nm.addEventListener("click", function(e){
         e.stopPropagation();
-        startInlineRename(snip, nm, row, list);
+        startInlineRename(snip, nm, row);
       });
       row.appendChild(nm);
 
@@ -13612,7 +13664,7 @@ function buildSideValue(val, posCss) {
       var renBtn = el("button","mdt-snip-act rename"); renBtn.textContent="✏"; renBtn.title="Rename";
       renBtn.addEventListener("click", function(e){
         e.stopPropagation();
-        startInlineRename(snip, nm, row, list);
+        startInlineRename(snip, nm, row);
       });
       actions.appendChild(renBtn);
 
@@ -13640,7 +13692,7 @@ function buildSideValue(val, posCss) {
   }
 
   /* Inline rename — replaces the name with an input inside the row */
-  function startInlineRename(snip, nmSpan, row, list) {
+  function startInlineRename(snip, nmSpan, row) {
     /* Avoid a double rename */
     if (row.querySelector(".snip-rename-inp")) return;
 
@@ -13653,23 +13705,27 @@ function buildSideValue(val, posCss) {
     inp.select();
 
     function commit() {
+      if (!inp.isConnected) return;
       var newName = inp.value.trim();
       if (newName && newName !== snip.name) {
-        snip.name = newName;
-        saveSnippets();
+        saveSnippet(snip, { name: newName });
         /* Update the open tab, if any */
         var tab = ST.srcOpenTabs.find(function(t){ return t.snipId === snip.id; });
-        if (tab) { tab.name = newName; renderFileTabs(); }
+        if (tab) {
+          tab.name = newName;
+          const label = [...srcFileTabs.querySelectorAll(".mdt-filetab-name")].find(item => item.title === tab.url);
+          if (label) label.textContent = newName;
+          const close = label?.nextElementSibling;
+          if (close) close.setAttribute("aria-label", "Close " + newName);
+        }
       }
       inp.remove();
       nmSpan.textContent = snip.name;
       nmSpan.title = snip.name;
       nmSpan.style.display = "";
-      /* Refresh list per aggiornare titolo */
-      renderSnippetList(list);
     }
 
-    inp.addEventListener("blur", function(){ setTimeout(commit, 100); });
+    inp.addEventListener("blur", commit);
     inp.addEventListener("keydown", function(e){
       if (e.key === "Enter")  { e.preventDefault(); inp.blur(); }
       if (e.key === "Escape") { inp.remove(); nmSpan.style.display=""; }
@@ -13685,7 +13741,7 @@ function buildSideValue(val, posCss) {
     var defaultCode = "// "+name+"\nconsole.log('Hello from MobiDevTools!');\n";
     var snip = { id:genSnipId(), name:name, code:defaultCode };
     ST.snippets.push(snip);
-    saveSnippets();
+    saveSnippet(snip);
     showSnippetsNav();
     openSnippetEditor(snip);
   }
@@ -13719,8 +13775,7 @@ function buildSideValue(val, posCss) {
   }
 
   ta.addEventListener("input", function() {
-    snip.code = ta.value;
-    saveSnippets();
+    saveSnippet(snip, { code: ta.value });
     syncGutter();
   });
   ta.addEventListener("scroll", function() { gutter.scrollTop = ta.scrollTop; });
@@ -13730,7 +13785,7 @@ function buildSideValue(val, posCss) {
       var s = ta.selectionStart, end = ta.selectionEnd;
       ta.value = ta.value.slice(0, s) + "  " + ta.value.slice(end);
       ta.selectionStart = ta.selectionEnd = s + 2;
-      snip.code = ta.value; saveSnippets(); syncGutter();
+      saveSnippet(snip, { code: ta.value }); syncGutter();
     }
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault(); runSnippet(snip);
@@ -13914,8 +13969,7 @@ function downloadWorkspaceFile(fileObj) {
   function renameSnippet(snip) {
     var nm = prompt("Rename snippet:", snip.name);
     if (!nm || !nm.trim()) return;
-    snip.name = nm.trim();
-    saveSnippets();
+    saveSnippet(snip, { name: nm.trim() });
     showSnippetsNav();
     /* Update open tab name */
     var tab = ST.srcOpenTabs.find(function(t){return t.snipId===snip.id;});
@@ -13924,8 +13978,13 @@ function downloadWorkspaceFile(fileObj) {
 
   function deleteSnippet(snip) {
     if (!confirm('Delete snippet: '+snip.name+'?')) return;
+    if (snip.persisted) {
+      try { localStorage.removeItem(snippetKeyPrefix + snip.id); } catch (error) {
+        toast("Could not delete this snippet: " + error.message);
+        return;
+      }
+    }
     ST.snippets = ST.snippets.filter(function(s){return s.id!==snip.id;});
-    saveSnippets();
     /* Close tab if open */
     closeSourceTabs(file => file.snipId === snip.id);
     showSnippetsNav();
@@ -15017,11 +15076,14 @@ function renderWorkspaceTree(ws, container) {
     });
     inp.addEventListener("blur", function () { finish(true); });
   }
+  function isGlowStorageKey(store, key) {
+    return key.startsWith(store === sessionStorage ? "glow:" : snippetKeyPrefix);
+  }
   function loadKeyValueStore(name, store) {
     const rows = [];
     for (let i = 0; i < store.length; i++) {
       const key = store.key(i);
-      if (key == null || store === sessionStorage && key.startsWith("glow:")) continue;
+      if (key == null || isGlowStorageKey(store, key)) continue;
       rows.push({ key, val: store.getItem(key) });
     }
     rows.sort(function (a, b) { return a.key.localeCompare(b.key); });
@@ -15040,7 +15102,7 @@ function renderWorkspaceTree(ws, container) {
       tr.appendChild(tk); tr.appendChild(tv); tr.appendChild(td);
       tr.addEventListener("click", function () { tbody.querySelectorAll("tr").forEach(function (x) { x.classList.remove("sel"); }); tr.classList.add("sel"); showPreview(tv.textContent); });
       const rename = () => inlineEdit(tk, r.key, key => saveStorage(() => {
-        if (store === sessionStorage && key.startsWith("glow:")) throw new Error("This name is reserved for Glow.");
+        if (isGlowStorageKey(store, key)) throw new Error("This name is reserved for Glow.");
         if (key === r.key) return;
         if (store.getItem(key) != null && !confirm("Replace the existing value for “" + key + "”?")) return;
         store.setItem(key, r.val ?? "");
@@ -15064,7 +15126,7 @@ function renderWorkspaceTree(ws, container) {
     const vi = el("input", "mdt-app-edit"); vi.placeholder = "value"; vi.setAttribute("aria-label", "Storage value");
     const ok = el("button", "mdt-app-tbtn"); ok.textContent = "+"; ok.title = "Add";
     const doAdd = () => saveStorage(() => {
-      if (store === sessionStorage && ki.value.startsWith("glow:")) throw new Error("This name is reserved for Glow.");
+      if (isGlowStorageKey(store, ki.value)) throw new Error("This name is reserved for Glow.");
       if (store.getItem(ki.value) != null && !confirm("Replace the existing value for “" + ki.value + "”?")) return;
       store.setItem(ki.value, vi.value);
     });
@@ -15401,14 +15463,13 @@ function renderWorkspaceTree(ws, container) {
   /* ── Clear current section ── */
   async function appClearCurrent() {
     const id = appCurrentSection;
-    const label = { local: "localStorage", session: "page sessionStorage", cookies: "cookies visible to this page", cache: "Cache Storage" }[id];
+    const label = { local: "page localStorage", session: "page sessionStorage", cookies: "cookies visible to this page", cache: "Cache Storage" }[id];
     if (!label || appClearBtn.disabled || !confirm("Clear " + label + "?")) return;
     appClearing = appClearBtn.disabled = true;
     try {
-      if (id === "local") localStorage.clear();
-      else if (id === "session") {
-        const keys = Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.key(index));
-        keys.filter(key => key != null && !key.startsWith("glow:")).forEach(key => sessionStorage.removeItem(key));
+      if (id === "local" || id === "session") {
+        const store = id === "local" ? localStorage : sessionStorage;
+        for (const key of Object.keys(store)) if (!isGlowStorageKey(store, key)) store.removeItem(key);
       } else if (id === "cookies") {
         for (const name of new Set(visibleCookies().map(cookie => cookie.name))) deleteVisibleCookie(name);
         if (visibleCookies().length) throw new Error("Some cookies could not be removed.");
@@ -15947,14 +16008,14 @@ function renderWorkspaceTree(ws, container) {
       onCopy: copyText,
       menuHost: SHADOW
     });
-    const settingsP = glowRuntime.settings.get([SETTINGS_KEY, "mdtHistory", "mdtSnippets"]).catch(function () { return {}; });
+    const settingsP = glowRuntime.settings.get([SETTINGS_KEY, "mdtHistory"]).catch(function () { return {}; });
     const helloP = glowRuntime.send({ action: "hello" }).catch(function () { return null; });
     Promise.all([settingsP, helloP]).then(function (res) { try { bootDone(res); } catch (e) { internalError("bootDone", e); } });
     function bootDone(res) {
       const stored = res[0] || {}, hello = res[1];
       applyLoadedSettings(stored[SETTINGS_KEY]);
       if (Array.isArray(stored.mdtHistory)) ST.history = stored.mdtHistory.slice(-300);
-      if (Array.isArray(stored.mdtSnippets)) ST.snippets = stored.mdtSnippets;
+      ST.snippets = loadSavedSnippets();
       if (Array.isArray(SET.watches)) { ST.watches = SET.watches.map(function (x) { return { expr: x }; }); renderWatches(); }
       let restored = 0;
       if (hello) {

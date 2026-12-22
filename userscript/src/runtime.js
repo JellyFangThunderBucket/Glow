@@ -73,8 +73,7 @@ const settings = {
   async set(values) {
     for (const [key, value] of Object.entries(values)) {
       if (key === "mdtSettings") {
-        // Watch expressions and snippets may contain private source or credentials.
-        // Keep them in the document only. Only visual preferences persist here.
+        // Watch expressions can contain private data. Persist only visual preferences here.
         const { watches, ...preferences } = value;
         memory.set("watches", watches);
         writeSession(preferencesKey, preferences);

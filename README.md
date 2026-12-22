@@ -16,6 +16,7 @@ Open **Panels (⋮) → Theme** to switch between **Glow Dark**, **Dracula**, an
 
 Tap the **square beside minimize** to fill Safari’s visible page area. Tap the overlapping squares to restore your docked height. In **Sources → Snippets**, tap the code to edit it above the keyboard.
 
+- [4.5.8 saved snippets](docs/Glow-4.5.8-Release-Notes.md)
 - [4.5.7 control audit, fixes, and verification](docs/Glow-4.5.7-Release-Notes.md)
 - [4.5.6 maximize, snippet editing, and test results](docs/Glow-4.5.6-Release-Notes.md)
 - [4.5.5 themes and test results](docs/Glow-4.5.5-Release-Notes.md)
@@ -57,7 +58,7 @@ Reload the page once after opening Glow to capture page startup and stores that 
 - **Network:** Glow sees data available to the top-level page. Safari controls which cross-origin headers, bodies, and timing fields are exposed. Firefox’s raw request stream, HttpOnly cookies, remote IPs, and tracker classification are unavailable. Static resources and pre-activation requests may have timing only. Text Fetch and XHR response capture has a 128 KB limit and a bounded in-memory cache.
 - **Console:** Code runs with the page’s JavaScript permissions. If Content Security Policy disables evaluation, logs and inspection remain available. JavaScript stepping is available through Safari Web Inspector on a Mac.
 - **Error explanations:** The offline explanation library is included. Firefox’s on-device model API and its setup screen are unavailable in Safari.
-- **Storage:** Glow runs alongside the inspected website so its framework inspectors can access live objects. The current tab retains same-origin panel preferences. Console command history, watch expressions and snippets are kept in the current document. If you enable Preserve, text from page logs or limited request metadata is saved in the site’s sessionStorage for that tab and is readable by the site. Preserve is off by default. No telemetry or external model service is used.
+- **Storage:** Glow runs alongside the inspected website so its framework inspectors can access live objects. The current tab retains same-origin panel preferences. Console command history and watch expressions stay in the current document. Snippets save automatically in localStorage for the exact website origin and are readable by that site’s scripts. Clearing the site’s data in Safari can remove them. If you enable Preserve, text from page logs or limited request metadata goes into the site’s sessionStorage for that tab. Preserve is off by default. No telemetry or external model service is used.
 - **File access and measurements:** Workspace import is read-only and uses the iOS file picker. Safari controls downloads and Web Vitals availability.
 
 The bundled extension resources live under `build/safari`. Use `node tools/build.mjs` to regenerate them after source edits, and `node tools/demo.mjs` to try the panel on the local fixture. [Upstream plugin API reference](PLUGINS.md) describes the original implementation. Glow’s plugin storage is scoped to the current document.

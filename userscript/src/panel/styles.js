@@ -887,6 +887,8 @@
   #mdt-snippets-nav-hdr span { font-size:10px; font-weight:600; color:var(--dim); font-family:var(--ui); text-transform:uppercase; letter-spacing:.06em; }
   #mdt-snippets-new-btn { background:transparent; border:none; color:var(--acc); cursor:pointer; font-size:18px; line-height:1; padding:0 2px; -webkit-tap-highlight-color:transparent; }
   #mdt-snippets-new-btn:hover { color:var(--wht); }
+  #mdt-snippet-save-status { padding:4px 8px; font:11px/1.35 var(--ui); color:var(--dim); flex-shrink:0; }
+  #mdt-snippet-save-status.warn { color:var(--org); }
   #mdt-snippets-list { flex:1; overflow-y:auto; scrollbar-width:thin; }
   .mdt-snippet-item {
     display:flex; align-items:center; gap:5px; padding:3px 8px;

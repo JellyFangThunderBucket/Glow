@@ -49,10 +49,11 @@ const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content
 <section id="wide">${Array.from({ length: 2200 }, (_, i) => "<span id='child-" + i + "'>Item " + i + "</span>").join("")}</section>
 </main><script src="/app.js"></script>`;
 
-async function setup(url = "https://glow.test/normal") {
+async function setup(url = "https://glow.test/normal", storageState) {
   const page = await browser.newPage({
     viewport: { width: 440, height: 956 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true, reducedMotion: "reduce",
     userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1",
+    storageState,
   });
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -70,7 +71,7 @@ async function setup(url = "https://glow.test/normal") {
       return root;
     };
   });
-  await page.route("https://glow.test/**", async route => {
+  await page.route(new URL(url).origin + "/**", async route => {
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (path === "/Glow.user.js") return route.fulfill({ body: glow, contentType: "text/javascript" });
@@ -392,6 +393,95 @@ try {
       });
       assert.deepEqual(editErrors, []);
     } finally { await editPage.close(); }
+  });
+
+  await scenario("Snippets survive reload and fresh site visits, remain site-scoped, and stay deleted", async () => {
+    const { page: saved, errors: savedErrors } = await setup();
+    const controls = ui(saved);
+    const showSnippets = async u => {
+      await u.tab("sources");
+      await u.clickText("Snippets", "#mdt-src-subtabs button");
+    };
+    const code = "window.fixtureSnippetRan = true;\n77";
+    try {
+      await launch(saved);
+      await showSnippets(controls);
+      await controls.click("#mdt-snippets-new-btn");
+      await controls.click(".mdt-snip-act.rename");
+      await controls.edit(".snip-rename-inp", "Saved fixture");
+      await controls.key(".snip-rename-inp", "Enter");
+      await controls.edit(".mdt-snip-ta", code);
+      await saved.reload();
+      await controls.pending("#mdt-root.open");
+      await showSnippets(controls);
+      await controls.waitText(".mdt-snippet-item", "Saved fixture");
+      await controls.click(".mdt-snippet-item");
+      assert.equal(await saved.evaluate(() => glowPanel.querySelector(".mdt-snip-ta").value), code);
+      assert.equal(await saved.evaluate(() => Boolean(window.fixtureSnippetRan)), false);
+
+      await controls.tab("storage");
+      const storage = await controls.q("#mdt-app-table-wrap");
+      assert.ok(!storage.includes("Saved fixture"));
+      saved.once("dialog", dialog => dialog.accept());
+      await controls.click("#mdt-app-toolbar button.danger");
+      assert.equal(await saved.evaluate(() => localStorage.getItem("fixture")), null);
+      const durableState = await saved.context().storageState();
+
+      const { page: fresh } = await setup("https://glow.test/another-page", durableState);
+      try {
+        await launch(fresh);
+        const reopened = ui(fresh);
+        await showSnippets(reopened);
+        await reopened.waitText(".mdt-snippet-item", "Saved fixture");
+        await reopened.click(".mdt-snippet-item");
+        assert.equal(await fresh.evaluate(() => glowPanel.querySelector(".mdt-snip-ta").value), code);
+        fresh.once("dialog", dialog => dialog.accept());
+        await reopened.click(".mdt-snip-act.del");
+        await fresh.reload();
+        await reopened.pending("#mdt-root.open");
+        await showSnippets(reopened);
+        await reopened.waitText("#mdt-snippets-list", "No snippets yet");
+      } finally { await fresh.close(); }
+
+      const { page: other } = await setup("https://other.glow.test/normal", durableState);
+      try {
+        await launch(other);
+        const separate = ui(other);
+        await showSnippets(separate);
+        await separate.waitText("#mdt-snippets-list", "No snippets yet");
+      } finally { await other.close(); }
+      assert.deepEqual(savedErrors, []);
+    } finally { await saved.close(); }
+  });
+
+  await scenario("A failed snippet write keeps the draft visible and retries with the next edit", async () => {
+    const { page: retry, errors: retryErrors } = await setup();
+    const controls = ui(retry);
+    try {
+      await launch(retry);
+      await controls.tab("sources");
+      await controls.clickText("Snippets", "#mdt-src-subtabs button");
+      await retry.evaluate(() => {
+        const setItem = Storage.prototype.setItem;
+        window.restoreSnippetWrites = () => { Storage.prototype.setItem = setItem; };
+        Storage.prototype.setItem = function (key, value) {
+          if (key.startsWith("glow:snippet:")) throw new DOMException("Fixture quota", "QuotaExceededError");
+          return setItem.call(this, key, value);
+        };
+      });
+      await controls.click("#mdt-snippets-new-btn");
+      await controls.edit(".mdt-snip-ta", "const draft = 'unsaved';");
+      await controls.waitText("#mdt-snippet-save-status", "Unsaved changes");
+      assert.equal(await retry.evaluate(() => glowPanel.querySelector(".mdt-snip-ta").value), "const draft = 'unsaved';");
+      await retry.evaluate(() => window.restoreSnippetWrites());
+      await controls.edit(".mdt-snip-ta", "const draft = 'saved';");
+      await controls.waitText("#mdt-snippet-save-status", "Saves on this site");
+      assert.equal(await retry.evaluate(() => {
+        const key = Object.keys(localStorage).find(key => key.startsWith("glow:snippet:"));
+        return JSON.parse(localStorage.getItem(key)).code;
+      }), "const draft = 'saved';");
+      assert.deepEqual(retryErrors, []);
+    } finally { await retry.close(); }
   });
 
   await scenario("Resize owns its touch sequence and keeps the page anchored at the bottom", async () => {
