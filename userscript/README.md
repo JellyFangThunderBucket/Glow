@@ -26,7 +26,7 @@ GLOW_ENGINE=webkit node userscript/tests/browser.mjs
 
 Playwright and the test browsers are only for development. The published script has no runtime dependencies. `GLOW_SCRIPT` can point to a different artifact, `CHROMIUM` to an existing Chromium executable, and `PLAYWRIGHT_MODULE` to an existing Playwright module. Set up any operating-system libraries required by Playwright for your test machine.
 
-The browser fixtures exercise all 13 panels and run without a separate development server. Chromium additionally runs a synthesized long press and panel drag through its DevTools Protocol. The [release notes](../docs/Glow-4.5.6-Release-Notes.md) distinguish automated checks from physical iPhone and App Store Userscripts verification.
+The browser fixtures exercise all 13 panels and run without a separate development server. Chromium additionally runs a synthesized long press and panel drag through its DevTools Protocol. The [control audit](../docs/Glow-4.5.7-Release-Notes.md) records the exercised workflows and the remaining physical-device checks.
 
 ## Run the local installer preview
 

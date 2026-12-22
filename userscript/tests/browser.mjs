@@ -110,7 +110,7 @@ function ui(page) {
     row.click();
   }, { text, scope });
   const waitText = (selector, text) => page.waitForFunction(([selector, text]) =>
-    glowPanel.querySelector(selector)?.textContent.includes(text), [selector, text]);
+    window.glowPanel?.querySelector(selector)?.textContent.includes(text), [selector, text]);
   const tab = name => click('.mdt-tab[data-tab="' + name + '"]');
   const edit = (selector, value) => page.evaluate(({ selector, value }) => {
     const input = glowPanel.querySelector(selector);
@@ -118,6 +118,9 @@ function ui(page) {
     input.value = value;
     input.dispatchEvent(new Event("input", { bubbles: true }));
   }, { selector, value });
+  const key = (selector, key) => page.evaluate(({ selector, key }) => {
+    glowPanel.querySelector(selector).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  }, { selector, key });
   const run = async code => {
     await edit("#mdt-repl", code);
     await page.evaluate(() => {
@@ -126,7 +129,7 @@ function ui(page) {
     });
   };
   const pending = selector => page.waitForFunction(selector => Boolean(glowPanel.querySelector(selector)), selector);
-  return { q, click, clickText, waitText, tab, edit, run, pending };
+  return { q, click, clickText, waitText, tab, edit, key, run, pending };
 }
 
 async function launch(page) {
@@ -185,6 +188,9 @@ try {
   await scenario("Panel menu toggling, restore defaults, portrait/landscape sizing, and double-tap resize", async () => {
     await tapControl(page, "#mdt-menubtn");
     await u.pending("#mdt-tabmenu.on");
+    const firstPanel = await page.evaluate(() => glowPanel.querySelector("#mdt-tabstrip .mdt-tab").dataset.tab);
+    await u.click('#mdt-tabmenu [data-tab="' + firstPanel + '"] button[title="Move right"]');
+    assert.notEqual(await page.evaluate(() => glowPanel.querySelector("#mdt-tabstrip .mdt-tab").dataset.tab), firstPanel);
     await u.click('#mdt-tabmenu [data-tab="network"] input');
     assert.equal(await page.evaluate(() => glowPanel.querySelector('.mdt-tab[data-tab="network"]').classList.contains("mdt-tab-hidden")), true);
     await u.clickText("Restore defaults", "#mdt-tabmenu button");
@@ -496,6 +502,21 @@ try {
     await u.waitText("#mdt-logwrap", "persist this immediately");
   });
 
+  await scenario("Console pause, resume, export, and clear affect the captured log", async () => {
+    await u.tab("console");
+    await tapControl(page, 'button[title="Pause log"]');
+    await page.evaluate(() => console.warn("paused fixture message"));
+    await tapControl(page, 'button[title="Resume log"]');
+    await page.evaluate(() => console.warn("resumed fixture message"));
+    await u.waitText("#mdt-logwrap", "resumed fixture message");
+    assert.ok(!(await u.q("#mdt-logwrap")).includes("paused fixture message"));
+    const download = page.waitForEvent("download");
+    await u.click('button[title="Export log"]');
+    assert.match(await readFile(await (await download).path(), "utf8"), /resumed fixture message/);
+    await tapControl(page, 'button[title^="Clear console"]');
+    assert.ok(!(await u.q("#mdt-logwrap")).includes("resumed fixture message"));
+  });
+
   await scenario("Network Fetch/XHR, status transition, masking, explicit bodies, HAR and burst capture", async () => {
     await u.tab("network");
     await u.edit('#p-network input[type="text"]', "status:200 method:post");
@@ -523,6 +544,10 @@ try {
     await u.clickText("Response", "#mdt-net-detail-tabs button");
     await u.waitText("#mdt-net-detail-body", "public-response");
     assert.ok(!(await u.q("#mdt-net-detail-body")).includes("private-response"));
+    await u.clickText("Preview", "#mdt-net-detail-tabs button");
+    await u.waitText("#mdt-net-detail-body", "public-response");
+    await u.clickText("Timing", "#mdt-net-detail-tabs button");
+    await u.waitText("#mdt-net-detail-body", "Timings");
     await u.click('button[title="Close details"]');
     await u.edit('#p-network input[type="text"]', "status:204");
     await u.waitText("#mdt-net-list", "204");
@@ -546,6 +571,8 @@ try {
     const item = archive.log.entries.find(entry => entry.request.method === "POST" && entry.request.url.includes("/api/items"));
     assert.equal(item.response.status, 200);
     assert.ok(!JSON.stringify(item).includes("private-"));
+    await u.click('button[title="Clear network log"]');
+    assert.equal(await page.evaluate(() => glowPanel.querySelectorAll(".mdt-net-row").length), 0);
   });
 
   await scenario("Elements selector/reveal, large sibling paging, style and layout views, and picker", async () => {
@@ -580,8 +607,126 @@ try {
     await u.pending(".mdt-snippet-item");
   });
 
+  await scenario("Style editing validates input and disabled declarations can be restored after switching tabs", async () => {
+    await page.evaluate(() => {
+      const node = document.querySelector("#target");
+      node.style.color = "red";
+      node.onclick = () => window.nativeClicks++;
+    });
+    await u.tab("elements");
+    const search = '#p-elements input[placeholder="CSS selector or search…"]';
+    await u.edit(search, "#target");
+    await u.key(search, "Enter");
+    await u.clickText("Styles", "#mdt-styles-tabs button");
+    const rule = '#mdt-styles-body .mdt-style-block:first-child';
+    await u.click(rule + ' input[aria-label="Toggle color"]');
+    assert.equal(await page.evaluate(() => document.querySelector("#target").style.color), "");
+    await u.clickText("Computed", "#mdt-styles-tabs button");
+    await u.clickText("Styles", "#mdt-styles-tabs button");
+    await u.click(rule + ' input[aria-label="Toggle color"]');
+    assert.equal(await page.evaluate(() => document.querySelector("#target").style.color), "red");
+    await u.click(rule + " .mdt-style-prop");
+    await u.edit(rule + " .mdt-style-editinput", "imaginary-property");
+    await u.key(rule + " .mdt-style-editinput", "Enter");
+    await u.waitText(".mdt-toast", "Invalid CSS declaration");
+    assert.equal(await page.evaluate(() => document.querySelector("#target").style.color), "red");
+    await u.click(rule + ' button[title="Add property"]');
+    await u.edit(rule + ' input[placeholder="property"]', "padding-left");
+    await u.key(rule + ' input[placeholder="property"]', "Enter");
+    await u.edit(rule + ' input[placeholder="value"]', "11px");
+    await u.key(rule + ' input[placeholder="value"]', "Enter");
+    assert.equal(await page.evaluate(() => document.querySelector("#target").style.paddingLeft), "11px");
+    await u.clickText("Event Listeners", "#mdt-styles-tabs button");
+    await u.waitText("#mdt-listeners-body", "onclick");
+    const menu = () => page.evaluate(() => glowPanel.querySelector(".mdt-drow2.sel")
+      .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 430, clientY: 920 })));
+    await menu();
+    await u.clickText("Edit as HTML", "div > span");
+    await u.edit(".mdt-html-editor textarea", '<button id="target">updated fixture</button>');
+    await u.clickText("Cancel", ".mdt-html-editor button");
+    assert.equal(await page.locator("#target").textContent(), "Inspect me");
+    await menu();
+    await u.clickText("Edit as HTML", "div > span");
+    await u.edit(".mdt-html-editor textarea", '<button id="target">updated fixture</button>');
+    await u.clickText("Apply", ".mdt-html-editor button");
+    assert.equal(await page.locator("#target").textContent(), "updated fixture");
+  });
+
+  await scenario("Sources overflow, bookmarks, snippets, ZIP and Workspace editing produce the expected results", async () => {
+    const { page: sourcePage, errors: sourceErrors } = await setup();
+    const controls = ui(sourcePage);
+    try {
+      await launch(sourcePage);
+      await controls.tab("sources");
+      await sourcePage.setViewportSize({ width: 255, height: 800 });
+      await tapControl(sourcePage, "#mdt-src-stab-more");
+      assert.ok(await sourcePage.evaluate(() => glowPanel.querySelector("#mdt-src-tools").scrollLeft > 0));
+      await tapControl(sourcePage, "#mdt-src-stab-more");
+      assert.equal(await sourcePage.evaluate(() => glowPanel.querySelector("#mdt-src-tools").scrollLeft), 0);
+      await sourcePage.setViewportSize({ width: 440, height: 956 });
+      await controls.clickText("Page", "#mdt-src-subtabs button");
+      await controls.clickText("app.js", "#mdt-src-nav .mdt-tree-label");
+      await controls.waitText("#mdt-src-code", "fixture startup");
+      await controls.click('.mdt-src-line[data-line="3"] .mdt-src-ln');
+      await controls.clickText("🐛 Debugger", "#mdt-src-mobile-bar button");
+      await controls.waitText("#mdt-src-dbg", "app.js");
+      await controls.clickText("app.js", "#mdt-src-dbg .mdt-dbg-bp-label");
+      await controls.pending('.mdt-src-line.hl[data-line="3"]');
+      await controls.click('button[aria-label="Remove bookmark from line 3"]');
+      assert.equal(await controls.q('.mdt-src-line.bp[data-line="3"]'), null);
+      await sourcePage.evaluate(() => Object.defineProperty(navigator, "userActivation", { value: { isActive: false }, configurable: true }));
+      await tapControl(sourcePage, 'button[title^="Download all page sources"]');
+      await controls.waitText('button[title^="Download all page sources"]', "Save .zip");
+      const zipEvent = sourcePage.waitForEvent("download");
+      await tapControl(sourcePage, 'button[title^="Download all page sources"]');
+      const archive = await readFile(await (await zipEvent).path());
+      assert.equal(archive.readUInt32LE(0), 0x04034b50);
+      assert.ok(archive.includes(Buffer.from("fixture startup")) && archive.includes(Buffer.from("_dom-snapshot.html")));
+      await sourcePage.evaluate(() => { delete navigator.userActivation; });
+      await controls.clickText("Snippets", "#mdt-src-subtabs button");
+      await controls.click("#mdt-snippets-new-btn");
+      await controls.edit(".mdt-snip-ta", "console.log('snippet action worked')");
+      await controls.click(".mdt-snip-act.rename");
+      await controls.edit(".snip-rename-inp", "Fixture Snippet");
+      await controls.key(".snip-rename-inp", "Enter");
+      await controls.waitText("#mdt-src-filetabs", "Fixture Snippet");
+      await controls.click(".mdt-snip-run-btn");
+      await controls.waitText("#mdt-logwrap", "snippet action worked");
+      await controls.tab("sources");
+      await controls.waitText("#mdt-snippets-nav", "Fixture Snippet");
+      sourcePage.once("dialog", dialog => dialog.accept());
+      await controls.click(".mdt-snip-act.del");
+      await controls.waitText("#mdt-snippets-nav", "No snippets yet");
+      await controls.clickText("Workspace", "#mdt-src-subtabs button");
+      const pickerEvent = sourcePage.waitForEvent("filechooser");
+      await tapControl(sourcePage, 'button[title="Add individual files to workspace"]');
+      const picker = await pickerEvent;
+      await picker.setFiles({ name: "fixture-edit.js", mimeType: "text/javascript", buffer: Buffer.from("const workspaceOriginal = 1;") });
+      await controls.waitText("#mdt-src-nav", "fixture-edit.js");
+      await controls.clickText("fixture-edit.js", "#mdt-src-nav .mdt-tree-label");
+      await controls.pending('textarea[aria-label="Workspace file"]');
+      assert.equal(await sourcePage.evaluate(() => glowPanel.querySelector(".mdt-snip-ta").value), "const workspaceOriginal = 1;");
+      await controls.edit(".mdt-snip-ta", "const workspaceEdited = 2;");
+      await controls.click('button[title="Find in file (Ctrl+F)"]');
+      await controls.edit('input[placeholder="Find in file"]', "workspaceEdited");
+      await controls.click('button[aria-label="Next match"]');
+      await controls.waitText(".mdt-src-findinfo", "1/1");
+      const savedEvent = sourcePage.waitForEvent("download");
+      await controls.click('button[title="Download workspace file (Ctrl+S)"]');
+      assert.equal(await readFile(await (await savedEvent).path(), "utf8"), "const workspaceEdited = 2;");
+      await controls.clickText("📁 Files", "#mdt-src-mobile-bar button");
+      await controls.waitText("#mdt-src-nav", "fixture-edit.js");
+      sourcePage.once("dialog", dialog => dialog.accept());
+      await controls.click('button[title="Remove this workspace"]');
+      await controls.waitText("#mdt-src-nav", "No folders loaded");
+      assert.deepEqual(sourceErrors, []);
+    } finally { await sourcePage.close(); }
+  });
+
   await scenario("Application Web Storage editing, cookie masking, IndexedDB records, cache and manifest", async () => {
     await u.tab("storage");
+    await tapControl(page, "#mdt-app-mob-toggle");
+    await u.pending("#mdt-app-nav.mobile-open");
     await u.waitText("#mdt-app-table-wrap", "fixture");
     assert.ok(!(await u.q("#mdt-app-table-wrap")).includes("private-storage"));
     await u.edit('#mdt-app-table-wrap input[placeholder="new key"]', "added");
@@ -598,8 +743,27 @@ try {
     await u.waitText("#mdt-app-preview", "indexed sample");
     await u.click('[data-section="cache"]');
     await u.waitText("#mdt-app-table-wrap", "No caches found");
+    await page.evaluate(() => caches.open("glow-audit-fixture").then(cache => cache.put("/cached", new Response("cache fixture"))));
+    await u.click('#mdt-app-toolbar button[title="Refresh"]');
+    await u.waitText("#mdt-app-table-wrap", "glow-audit-fixture");
+    page.once("dialog", dialog => dialog.accept());
+    await u.click("#mdt-app-toolbar button.danger");
+    await u.waitText("#mdt-app-table-wrap", "No caches found");
     await u.click('[data-section="manifest"]');
     await u.waitText("#mdt-app-table-wrap", "Glow fixture manifest");
+    assert.equal(await page.evaluate(() => glowPanel.querySelector("#mdt-app-toolbar button.danger").disabled), true);
+    await u.click('[data-section="cookies"]');
+    page.once("dialog", dialog => dialog.accept());
+    await u.click("#mdt-app-toolbar button.danger");
+    assert.equal(await page.evaluate(() => document.cookie.includes("fixtureCookie")), false);
+    await u.click('[data-section="session"]');
+    await page.evaluate(() => sessionStorage.setItem("site-fixture", "erase me"));
+    await u.click('#mdt-app-toolbar button[title="Refresh"]');
+    await u.waitText("#mdt-app-table-wrap", "site-fixture");
+    page.once("dialog", dialog => dialog.accept());
+    await u.click("#mdt-app-toolbar button.danger");
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("site-fixture")), null);
+    assert.ok(await page.evaluate(() => sessionStorage.getItem("glow:activation")));
   });
 
   await scenario("Performance live FPS, timing, Device and interactive Guide", async () => {
@@ -610,29 +774,94 @@ try {
     await u.waitText("#p-ua", "Safari");
     await u.tab("guide");
     await u.waitText("#p-guide", "Welcome to Glow");
+    const intro = await u.q("#p-guide");
+    await u.clickText("Next →", "#p-guide button");
+    assert.notEqual(await u.q("#p-guide"), intro);
+    await u.clickText("← Back", "#p-guide button");
+    await u.waitText("#p-guide", "Welcome to Glow");
   });
 
   await scenario("Conditional React, Vue, Angular, State actions/diffs, Pharos report and page plugins", async () => {
     await u.tab("react");
     await u.waitText("#p-plugin-react", "FixtureReact");
+    await u.edit('#p-plugin-react input[placeholder="Search components"]', "absent fixture");
+    assert.ok(!(await u.q("#p-plugin-react .rx-tree")).includes("FixtureReact"));
+    await u.edit('#p-plugin-react input[placeholder="Search components"]', "");
+    await u.clickText("FixtureReact", "#p-plugin-react .rx-name");
+    await u.clickText("$r → console", "#p-plugin-react button");
+    assert.equal(await page.evaluate(() => Boolean(window.$r)), true);
     await u.tab("vue");
     await u.waitText("#p-plugin-vue", "FixtureVue");
+    await u.clickText("<FixtureVue>", "#p-plugin-vue .vx-name");
+    await u.clickText("$vm → console", "#p-plugin-vue button");
+    assert.equal(await page.evaluate(() => window.$vm === document.querySelector("#vue").__vue__), true);
     await u.tab("angular");
     await u.waitText("#p-plugin-angular", "fixture-child");
+    await u.clickText("fixture-child", "#p-plugin-angular .ng-name");
+    await u.clickText("Inspect DOM", "#p-plugin-angular button");
+    await u.waitText(".mdt-drow2.sel", "fixture-child");
     await page.evaluate(() => { connectState(); store.send({ type: "fixture/increment" }, { counter: 1 }); });
     await u.tab("state");
     await u.waitText("#p-plugin-state", "fixture/increment");
     await u.clickText("Diff", "#p-plugin-state button");
     await u.waitText("#p-plugin-state", "counter");
+    assert.equal(await page.evaluate(() => [...glowPanel.querySelectorAll("#p-plugin-state button")]
+      .find(button => button.textContent.includes("Jump to this state")).disabled), true);
+    await page.evaluate(() => {
+      window.stateMessages = [];
+      store.subscribe(message => stateMessages.push(message));
+    });
+    await u.waitText("#p-plugin-state", "Dispatch an action");
+    await u.click(".st-row");
+    await u.clickText("⏮ Jump to this state", "#p-plugin-state button");
+    assert.equal(await page.evaluate(() => JSON.parse(stateMessages.at(-1).state).counter), 0);
+    await u.clickText("Back to latest", "#p-plugin-state button");
+    assert.equal(await page.evaluate(() => JSON.parse(stateMessages.at(-1).state).counter), 1);
+    await u.edit('.st-dispatch input', '{"type":"fixture/dispatch"}');
+    await u.clickText("Dispatch", "#p-plugin-state button");
+    assert.equal(await page.evaluate(() => JSON.parse(stateMessages.at(-1).payload).type), "fixture/dispatch");
+    const savedState = page.waitForEvent("download");
+    await u.clickText("⬇ JSON", "#p-plugin-state button");
+    assert.match(await readFile(await (await savedState).path(), "utf8"), /fixture\/increment/);
     await u.tab("pharos");
     await u.clickText("Analyze page", "#p-plugin-pharos button");
     await u.waitText("#p-plugin-pharos", "Accessibility");
     await u.waitText("#p-plugin-pharos", "JSON");
+    const savedAudit = page.waitForEvent("download");
+    await u.clickText("⬇ JSON", "#p-plugin-pharos button");
+    const audit = JSON.parse(await readFile(await (await savedAudit).path(), "utf8"));
+    assert.ok(audit.categories);
+    await u.clickText("Settings", "#p-plugin-pharos button");
+    await u.waitText("#p-plugin-pharos", "Back to the last report");
+    await u.clickText("‹ Back to the last report", "#p-plugin-pharos button");
+    await u.waitText("#p-plugin-pharos", "HTML report");
     await page.evaluate(() => MobiDevTools.registerPanel({ id: "fixture", title: "Fixture Plugin", render(node) {
       node.textContent = "Fixture plugin output";
     } }));
     await u.tab("page-fixture");
     await page.waitForFunction(() => document.querySelector("mobidevtools-plugin-layer")?.textContent.includes("Fixture plugin output"));
+  });
+
+  await scenario("Pharos reloads and resumes the selected audit categories", async () => {
+    const { page: auditPage, errors: auditErrors } = await setup();
+    const controls = ui(auditPage);
+    try {
+      await launch(auditPage);
+      await controls.tab("pharos");
+      const categories = "#p-plugin-pharos .ph-cats input";
+      await auditPage.evaluate(categories => {
+        for (const box of glowPanel.querySelectorAll(categories)) if (box.checked) box.click();
+      }, categories);
+      await controls.clickText("Reload & analyze", "#p-plugin-pharos button");
+      await controls.waitText(".mdt-toast", "Select at least one category");
+      await controls.click(categories);
+      const navigation = auditPage.waitForEvent("framenavigated", { predicate: frame => frame === auditPage.mainFrame() });
+      await controls.clickText("Reload & analyze", "#p-plugin-pharos button");
+      await navigation;
+      await controls.waitText("#p-plugin-pharos", "HTML report");
+      assert.equal(await auditPage.evaluate(() => glowPanel.querySelectorAll("#p-plugin-pharos .ph-gauge").length), 1);
+      assert.deepEqual(auditErrors, []);
+    } finally { await auditPage.close(); }
   });
 
   await scenario("Native rejected Fetch, XHR option accessors, and page-owned wrappers", async () => {

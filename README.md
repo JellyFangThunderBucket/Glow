@@ -16,6 +16,7 @@ Open **Panels (⋮) → Theme** to switch between **Glow Dark**, **Dracula**, an
 
 Tap the **square beside minimize** to fill Safari’s visible page area. Tap the overlapping squares to restore your docked height. In **Sources → Snippets**, tap the code to edit it above the keyboard.
 
+- [4.5.7 control audit, fixes, and verification](docs/Glow-4.5.7-Release-Notes.md)
 - [4.5.6 maximize, snippet editing, and test results](docs/Glow-4.5.6-Release-Notes.md)
 - [4.5.5 themes and test results](docs/Glow-4.5.5-Release-Notes.md)
 - [4.5.4 resize update and test results](docs/Glow-4.5.4-Release-Notes.md)

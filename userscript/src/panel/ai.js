@@ -315,7 +315,11 @@
         var box = document.createElement("div"); box.className = "mdt-ai-code";
         var pre = document.createElement("pre"); pre.textContent = code.join("\n");
         var cp = document.createElement("button"); cp.className = "mdt-ai-cp"; cp.textContent = "Copy";
-        (function (txt, btn) { btn.addEventListener("click", function () { if (host && host.copy) host.copy(txt); btn.textContent = "Copied"; setTimeout(function () { btn.textContent = "Copy"; }, 1200); }); })(code.join("\n"), cp);
+        cp.addEventListener("click", async function () {
+          if (!await host?.copy?.(pre.textContent)) return;
+          cp.textContent = "Copied";
+          setTimeout(() => { cp.textContent = "Copy"; }, 1200);
+        });
         if (fence[1]) { var lg = document.createElement("span"); lg.className = "mdt-ai-lang"; lg.textContent = fence[1]; box.appendChild(lg); }
         box.appendChild(cp); box.appendChild(pre); out.appendChild(box);
         continue;
@@ -481,7 +485,7 @@
       ctx.msgs.push({ role: "assistant", content: r.text });
       deep.appendChild(renderMarkdown(r.text, H));
       var f = el("div", "row");
-      var cp = el("button", "lnk", "Copy answer"); cp.addEventListener("click", function () { if (H.copy) H.copy(r.text); if (H.toast) H.toast("Copied"); });
+      var cp = el("button", "lnk", "Copy answer"); cp.addEventListener("click", function () { void H.copy?.(r.text); });
       f.appendChild(cp);
       f.appendChild(el("span", "muted", (r.model || "") + " · AI can be wrong: check before you use it."));
       deep.appendChild(f);

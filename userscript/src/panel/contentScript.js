@@ -1,7 +1,7 @@
 /* Glow panel, adapted from MobiDevTools 4.5.2 (MIT). */
 (function () {
   "use strict";
-  const MDT_VERSION = "4.5.6";
+  const MDT_VERSION = "4.5.7";
   const PANEL_T0 = Date.now();
 
   /* ═══════════════════════════════════════════════════════════
@@ -56,6 +56,22 @@
     document.addEventListener("click", event => { if (event.target !== HOST) finish(); }, opts);
     document.addEventListener("keydown", event => { if (event.key === "Escape") finish(); }, opts);
     return finish;
+  }
+  function placeContextMenu(menu, x, y) {
+    const view = window.visualViewport;
+    const left = (view?.offsetLeft || 0) + 4;
+    const top = (view?.offsetTop || 0) + 4;
+    const width = (view?.width || innerWidth) - 8;
+    const height = (view?.height || innerHeight) - 8;
+    Object.assign(menu.style, {
+      boxSizing: "border-box", maxWidth: width + "px", maxHeight: height + "px",
+      minWidth: Math.min(width, parseFloat(menu.style.minWidth) || 170) + "px",
+      overflow: "auto", overscrollBehavior: "contain",
+    });
+    SHADOW.append(menu);
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = Math.max(left, Math.min(x, left + width - rect.width)) + "px";
+    menu.style.top = Math.max(top, Math.min(y, top + height - rect.height)) + "px";
   }
   // Pointer movement cancels a hold without interrupting native scroll or selection.
   function onLongPress(container, targetOf, onPress) {
@@ -169,7 +185,6 @@
     srcPrettyPrint: false,
     srcCoverage: {},
     snippets: [],          // Array of {id, name, code}
-    snippetActive: null,   // currently open snippet id
     cspViolations: [],     // securitypolicyviolation events (Debugger ▸ CSP)
     lastResult: undefined, // $_
   };
@@ -495,8 +510,17 @@ domSide.appendChild(listenersBody);
 
   /* Stop/pause */
   const pauseBtn = el("button","mdt-con-tbtn"); pauseBtn.title="Pause log";
+  pauseBtn.setAttribute("aria-label", pauseBtn.title);
+  pauseBtn.setAttribute("aria-pressed", "false");
   pauseBtn.appendChild(svg(["M6 4h4v16H6z","M14 4h4v16h-4z"]));
-  pauseBtn.addEventListener("click",()=>{ST.paused=!ST.paused;pauseBtn.classList.toggle("on",ST.paused);});
+  pauseBtn.addEventListener("click", () => {
+    HOOKS?.flush();
+    ST.paused = !ST.paused;
+    _groupStack.length = 0;
+    pauseBtn.classList.toggle("on", ST.paused);
+    pauseBtn.title = ST.paused ? "Resume log" : "Pause log";
+    pauseBtn.setAttribute("aria-pressed", String(ST.paused));
+  });
   conTB.appendChild(pauseBtn);
 
   conTB.appendChild(el("div","mdt-con-sep"));
@@ -535,7 +559,10 @@ domSide.appendChild(listenersBody);
   /* Export */
   const expBtn = el("button","mdt-con-tbtn"); expBtn.title="Export log";
   expBtn.appendChild(svg(["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4","M7 10l5 5 5-5","M12 15V3"]));
-  expBtn.addEventListener("click",function(){ dlText("console-" + location.hostname + ".log", ST.logs.map(function(l){ return "[" + fmtTime(l.ts) + "][" + l.type.toUpperCase() + "] " + (l.count > 1 ? "(" + l.count + "\u00d7) " : "") + (SET.maskCredentials ? maskText(l.text || "") : l.text || "") + (l.src ? "  (" + l.src.label + ")" : "") + (l.stk ? "\n" + (SET.maskCredentials ? maskText(l.stk) : l.stk) : ""); }).join("\n")); });
+  expBtn.addEventListener("click",function(){
+    HOOKS?.flush();
+    dlText("console-" + location.hostname + ".log", ST.logs.map(function(l){ return "[" + fmtTime(l.ts) + "][" + l.type.toUpperCase() + "] " + (l.count > 1 ? "(" + l.count + "\u00d7) " : "") + (SET.maskCredentials ? maskText(l.text || "") : l.text || "") + (l.src ? "  (" + l.src.label + ")" : "") + (l.stk ? "\n" + (SET.maskCredentials ? maskText(l.stk) : l.stk) : ""); }).join("\n"));
+  });
   conTB.appendChild(expBtn);
 
   /* Log wrap */
@@ -570,23 +597,30 @@ domSide.appendChild(listenersBody);
 
   // Sub-tabs: Page / Snippets / Workspace
   const srcSubtabs = el("div"); srcSubtabs.id="mdt-src-subtabs"; srcOuter.appendChild(srcSubtabs);
-  const srcTabPage  = el("button","mdt-src-stab on");  srcTabPage.textContent="Page";     srcSubtabs.appendChild(srcTabPage);
-  const srcTabSnip  = el("button","mdt-src-stab");     srcTabSnip.textContent="Snippets";  srcSubtabs.appendChild(srcTabSnip);
-  const srcTabWs    = el("button","mdt-src-stab");     srcTabWs.textContent="Workspace";   srcSubtabs.appendChild(srcTabWs);
+  const srcTools = el("div"); srcTools.id = "mdt-src-tools"; srcSubtabs.appendChild(srcTools);
+  const srcTabPage  = el("button","mdt-src-stab on");  srcTabPage.textContent="Page";     srcTools.appendChild(srcTabPage);
+  const srcTabSnip  = el("button","mdt-src-stab");     srcTabSnip.textContent="Snippets";  srcTools.appendChild(srcTabSnip);
+  const srcTabWs    = el("button","mdt-src-stab");     srcTabWs.textContent="Workspace";   srcTools.appendChild(srcTabWs);
+  let sourceNavMode = "page";
   const srcTabMore  = el("button"); srcTabMore.id="mdt-src-stab-more"; srcTabMore.textContent="»"; srcSubtabs.appendChild(srcTabMore);
-  srcTabPage.addEventListener("click",()=>{
-    srcSubtabs.querySelectorAll(".mdt-src-stab").forEach(x=>x.classList.remove("on")); srcTabPage.classList.add("on");
-    srcNav.style.display=""; collectSources();
+  srcTabMore.hidden = true;
+  function syncSourceTools() {
+    srcTabMore.hidden = srcTools.scrollWidth <= srcSubtabs.clientWidth - 8;
+    const atEnd = srcTools.scrollLeft + srcTools.clientWidth >= srcTools.scrollWidth - 1;
+    srcTabMore.textContent = atEnd ? "«" : "»";
+    srcTabMore.title = atEnd ? "Back to first Sources controls" : "Show more Sources controls";
+    srcTabMore.setAttribute("aria-label", srcTabMore.title);
+  }
+  srcTabMore.addEventListener("click", () => {
+    const end = srcTools.scrollWidth - srcTools.clientWidth;
+    srcTools.scrollLeft = srcTools.scrollLeft >= end - 1 ? 0 : end;
+    syncSourceTools();
   });
-  srcTabSnip.addEventListener("click",()=>{
-    srcSubtabs.querySelectorAll(".mdt-src-stab").forEach(x=>x.classList.remove("on")); srcTabSnip.classList.add("on");
-    showSnippetsNav();
-  });
- srcTabWs.addEventListener("click", () => {
-  srcSubtabs.querySelectorAll(".mdt-src-stab").forEach(x => x.classList.remove("on"));
-  srcTabWs.classList.add("on");
-  showWorkspaceNav();
-});
+  srcTools.addEventListener("scroll", syncSourceTools, { passive: true });
+  new ResizeObserver(syncSourceTools).observe(srcSubtabs);
+  srcTabPage.addEventListener("click", () => { showSourceNavigator("page"); collectSources(); });
+  srcTabSnip.addEventListener("click", showSnippetsNav);
+  srcTabWs.addEventListener("click", showWorkspaceNav);
 
   // Mobile toggle bar — always shown on mobile
   const srcMobileBar = el("div"); srcMobileBar.id="mdt-src-mobile-bar"; srcOuter.appendChild(srcMobileBar);
@@ -596,11 +630,7 @@ domSide.appendChild(listenersBody);
   // Snippets shortcut on mobile
   const srcSnipToggle = el("button","mdt-src-mob-btn");
   srcSnipToggle.appendChild(tx("📝 Snippets")); srcMobileBar.appendChild(srcSnipToggle);
-  srcSnipToggle.addEventListener("click",()=>{
-    srcSubtabs.querySelectorAll(".mdt-src-stab").forEach(x=>x.classList.remove("on"));
-    srcTabSnip.classList.add("on");
-    showSnippetsNav();
-  });
+  srcSnipToggle.addEventListener("click", showSnippetsNav);
   // Debugger toggle
   const srcDbgToggle = el("button","mdt-src-mob-btn"+(ST.srcDbgCollapsed?"":" on"));
   srcDbgToggle.appendChild(tx("🐛 Debugger")); srcMobileBar.appendChild(srcDbgToggle);
@@ -727,7 +757,7 @@ domSide.appendChild(listenersBody);
   makeDbgSection("XHR/fetch logpoints", function (body) {
     xhrBody = body;
     xhrAdd = addLink(body, "Log requests whose URL contains…", function (add) {
-      addRowInput(body, add, "URL contains (empty = any)", function (v) { ST.xhrLogpoints.push(v === "*" ? "" : v); renderXhrLogpoints(); });
+      addRowInput(body, add, "URL contains (* = any)", function (v) { ST.xhrLogpoints.push(v === "*" ? "" : v); renderXhrLogpoints(); });
     });
   });
   function renderXhrLogpoints() {
@@ -911,16 +941,26 @@ domSide.appendChild(listenersBody);
   }
 
   // Mobile toggle handlers
-  srcNavToggle.addEventListener("click",()=>{
-    ST.srcNavCollapsed = !ST.srcNavCollapsed;
-    srcNav.classList.toggle("collapsed",ST.srcNavCollapsed);
-    srcNavToggle.classList.toggle("on",!ST.srcNavCollapsed);
-    /* On mobile: when expanding, show Page tab content */
-    if (!ST.srcNavCollapsed) {
-      srcSubtabs.querySelectorAll(".mdt-src-stab").forEach(x=>x.classList.remove("on"));
-      srcTabPage.classList.add("on");
-      collectSources();
+  function setSourceNavigatorOpen(open) {
+    ST.srcNavCollapsed = !open;
+    srcNav.classList.toggle("collapsed", !open);
+    srcNavToggle.classList.toggle("on", open);
+    srcNavToggle.setAttribute("aria-expanded", String(open));
+  }
+  function showSourceNavigator(mode) {
+    if (mode !== sourceNavMode) {
+      sourceNavMode = mode;
+      srcNav.replaceChildren();
+      srcNav.style.removeProperty("height");
     }
+    for (const [id, button] of [["page", srcTabPage], ["snippets", srcTabSnip], ["workspace", srcTabWs]]) {
+      button.classList.toggle("on", mode === id);
+    }
+    setSourceNavigatorOpen(true);
+  }
+  srcNavToggle.addEventListener("click", () => {
+    setSourceNavigatorOpen(ST.srcNavCollapsed);
+    if (!ST.srcNavCollapsed && sourceNavMode === "page") collectSources();
   });
   srcDbgToggle.addEventListener("click",()=>{
     ST.srcDbgCollapsed = !ST.srcDbgCollapsed;
@@ -930,19 +970,30 @@ domSide.appendChild(listenersBody);
 
   // Pretty print — keeps the status-bar button and the mobile-bar button in sync
   function togglePretty() {
+    const f = ST.srcActiveTab;
+    if (!f || f.isSnippet || f.isWorkspace || !["js", "css", "html"].includes(f.type)) return;
     ST.srcPrettyPrint = !ST.srcPrettyPrint;
     srcPrettyBtn.style.color = ST.srcPrettyPrint ? "var(--glow-status-active, var(--acc))" : "#fff";
     srcPrettyBtn.textContent = ST.srcPrettyPrint ? "{ } ✓" : "{ }";
     srcPrettyMobBtn.classList.toggle("on", ST.srcPrettyPrint);
-    const f = ST.srcActiveTab; if (!f) return;
     /* 4.4: re-render from the cache (no new download) and keep the reading position */
     const max = srcEditorEl.scrollHeight - srcEditorEl.clientHeight;
     const frac = max > 0 ? srcEditorEl.scrollTop / max : 0;
-    if (!f.isSnippet && !f.isWorkspace && ST.srcCache[f.url]) {
+    if (Object.hasOwn(ST.srcCache, f.url)) {
       renderSrcCode(ST.srcCache[f.url], f.type, f.url); updateStatusBar(f);
       const m2 = srcEditorEl.scrollHeight - srcEditorEl.clientHeight;
       if (frac > 0 && m2 > 0) { srcEditorEl.scrollTop = Math.round(frac * m2); paintSrc(); }
     } else loadSrcFile(f, true);
+  }
+  function updateSourceControls() {
+    const file = ST.srcActiveTab;
+    const pretty = Boolean(file && !file.isSnippet && !file.isWorkspace && ["js", "css", "html"].includes(file.type));
+    srcPrettyBtn.disabled = srcPrettyMobBtn.disabled = !pretty;
+    srcPrettyMobBtn.title = pretty ? "Toggle formatting" : "Select a page script, stylesheet, or HTML file to format";
+    srcFindBtn.disabled = !file;
+    if (!file) srcFindBar.classList.remove("on");
+    srcFindInfo.textContent = "";
+    sbCtrlEnter.hidden = !file?.isSnippet;
   }
   srcPrettyBtn.addEventListener("click", togglePretty);
   srcPrettyMobBtn.addEventListener("click", togglePretty);
@@ -954,6 +1005,9 @@ domSide.appendChild(listenersBody);
   const srcFindPrev = el("button", "mdt-chip"); srcFindPrev.textContent = "↑";
   const srcFindNext = el("button", "mdt-chip"); srcFindNext.textContent = "↓";
   const srcFindClose = el("button", "mdt-chip"); srcFindClose.textContent = "✕";
+  srcFindPrev.setAttribute("aria-label", "Previous match");
+  srcFindNext.setAttribute("aria-label", "Next match");
+  srcFindClose.setAttribute("aria-label", "Close find");
   [srcFindInp, srcFindInfo, srcFindPrev, srcFindNext, srcFindClose].forEach(function (n) { srcFindBar.appendChild(n); });
   srcEditorWrap.insertBefore(srcFindBar, srcEditorEl);
   function doFind(back) {
@@ -964,14 +1018,24 @@ domSide.appendChild(listenersBody);
   srcFindPrev.addEventListener("click", function () { doFind(true); });
   srcFindNext.addEventListener("click", function () { doFind(false); });
   srcFindClose.addEventListener("click", function () { srcFindBar.classList.remove("on"); });
-  function openFind() { srcFindBar.classList.add("on"); srcFindInp.focus(); srcFindInp.select(); }
+  function openFind() { if (!ST.srcActiveTab) return; srcFindBar.classList.add("on"); srcFindInp.focus(); srcFindInp.select(); }
   pSources.addEventListener("keydown", function (e) { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") { e.preventDefault(); openFind(); } });
   const srcFindBtn = el("button", "mdt-src-stab mdt-src-tool"); srcFindBtn.textContent = "🔍"; srcFindBtn.title = "Find in file (Ctrl+F)";
   srcFindBtn.addEventListener("click", openFind);
-  srcSubtabs.insertBefore(srcFindBtn, srcTabMore);
+  srcTools.appendChild(srcFindBtn);
   const srcZipBtn = el("button", "mdt-src-stab mdt-src-tool"); srcZipBtn.textContent = "⬇ .zip"; srcZipBtn.title = "Download all page sources (HTML, JS, CSS) as a .zip";
-  srcZipBtn.addEventListener("click", function () { downloadAllSources(); });
-  srcSubtabs.insertBefore(srcZipBtn, srcTabMore);
+  let sourceArchive;
+  srcZipBtn.addEventListener("click", () => {
+    if (sourceArchive) {
+      offerSourceArchive(sourceArchive);
+      sourceArchive = null;
+      srcZipBtn.textContent = "⬇ .zip";
+      return;
+    }
+    downloadAllSources();
+  });
+  srcTools.appendChild(srcZipBtn);
+  updateSourceControls();
 
   /* ── Save all sources as a .zip (store method, no dependencies) ── */
   const _crcTable = (function () { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
@@ -1012,11 +1076,12 @@ domSide.appendChild(listenersBody);
     } catch (e) { return "file_" + Math.random().toString(36).slice(2); }
   }
   function downloadAllSources() {
+    srcZipBtn.disabled = true;
     collectSources();
     const files = ST.srcFiles.filter(function (f) { return !f.isSnippet && !f.isWorkspace; });
     toast("Packing " + files.length + " files…");
     const enc = new TextEncoder(); const used = new Set(); const out = [];
-    let i = 0;
+    let i = 0, skipped = 0;
     const next = function () {
       if (i >= files.length) {
         const inline = Array.from(document.querySelectorAll("style")).map(function (s) { return s.textContent; }).filter(Boolean);
@@ -1024,12 +1089,16 @@ domSide.appendChild(listenersBody);
         const scripts = Array.from(document.querySelectorAll("script:not([src])")).map(function (s) { return s.textContent; }).filter(Boolean);
         if (scripts.length) out.push({ name: location.hostname + "/_inline-scripts.js", data: enc.encode(scripts.join("\n\n/* ---- */\n\n")) });
         out.push({ name: location.hostname + "/_dom-snapshot.html", data: enc.encode(pageSnapshot()) });
-        const blob = makeZip(out);
-        const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
-        a.download = location.hostname.replace(/[^\w.-]/g, "_") + "-sources.zip";
-        document.documentElement.appendChild(a); a.click(); a.remove();
-        setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
-        toast("Saved " + out.length + " files");
+        srcZipBtn.disabled = false;
+        const archive = { blob: makeZip(out), name: location.hostname.replace(/[^\w.-]/g, "_") + "-sources.zip" };
+        if (navigator.userActivation?.isActive === false) {
+          sourceArchive = archive;
+          srcZipBtn.textContent = "Save .zip";
+          toast("Archive ready. Tap Save .zip" + (skipped ? " · " + skipped + " unavailable" : ""));
+        } else {
+          offerSourceArchive(archive);
+          toast("Download requested for " + out.length + " files" + (skipped ? " · " + skipped + " unavailable" : ""));
+        }
         return;
       }
       const f = files[i++];
@@ -1043,9 +1112,19 @@ domSide.appendChild(listenersBody);
         while (used.has(name)) name = name.replace(/(\.\w+)?$/, "_" + used.size + "$1");
         used.add(name);
         out.push({ name: name, data: enc.encode(txt) });
-      }).catch(function () {}).then(next);
+      }).catch(() => { skipped++; }).then(next);
     };
     next();
+  }
+  function offerSourceArchive({ blob, name }) {
+    const link = el("a");
+    const url = URL.createObjectURL(blob);
+    link.href = url;
+    link.download = name;
+    document.documentElement.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
   /* ── Network panel ── */
@@ -1109,11 +1188,17 @@ domSide.appendChild(listenersBody);
   const storScroll = el("div"); storScroll.id="mdt-stor-scroll"; storScroll.style.display="none"; pStorage.appendChild(storScroll); // legacy hidden
   const appOuter = el("div"); appOuter.id="mdt-app-outer"; pStorage.appendChild(appOuter);
   // Mobile nav toggle
-  const appMobToggle = el("div"); appMobToggle.id="mdt-app-mob-toggle"; appOuter.appendChild(appMobToggle);
+  const appMobToggle = el("button"); appMobToggle.id="mdt-app-mob-toggle"; appOuter.appendChild(appMobToggle);
+  appMobToggle.setAttribute("aria-controls", "mdt-app-nav");
+  appMobToggle.setAttribute("aria-expanded", "false");
   var mtIcon=el("span");mtIcon.textContent="☰";appMobToggle.appendChild(mtIcon);var mtLbl=el("span");mtLbl.textContent=" Storage";appMobToggle.appendChild(mtLbl);
   // Left nav
   const appNav = el("div"); appNav.id="mdt-app-nav"; appOuter.appendChild(appNav);
-  appMobToggle.addEventListener("click",function(){appNav.classList.toggle("mobile-open");});
+  function setStorageNavigator(open) {
+    appNav.classList.toggle("mobile-open", open);
+    appMobToggle.setAttribute("aria-expanded", String(open));
+  }
+  appMobToggle.addEventListener("click", () => setStorageNavigator(!appNav.classList.contains("mobile-open")));
   // Right detail
   const appDetail = el("div"); appDetail.id="mdt-app-detail"; appOuter.appendChild(appDetail);
   // Detail toolbar
@@ -1366,6 +1451,7 @@ domSide.appendChild(listenersBody);
     endResize(true);
     closeTabMenu();
     activeDismiss?.();
+    htmlEditorOverlay?.remove();
     const focused = SHADOW.activeElement;
     if (focused) focused.blur();
     root.classList.remove("open");
@@ -2099,6 +2185,7 @@ function closeDevTools(silent) {
   function flash(n) { n.classList.add("mdt-flash"); setTimeout(function () { n.classList.remove("mdt-flash"); }, 600); }
 
   function clearConsole(fromPage) {
+    if (!fromPage) HOOKS?.flush();
     ST.logs = []; ST.errCount = 0; ST.warnCount = 0;
     _groupStack.length = 0; collapsedGroups.clear(); _dirty.clear(); _needFull = true;
     updateBadges(); renderLogs();
@@ -2121,7 +2208,7 @@ function closeDevTools(silent) {
         addLog({ type: r.level === "debug" ? "debug" : r.level, args: r.args, group: r.group, table: r.table,
                  expand: r.expand, stk: r.showStack ? cleanStack(r.stack) : "", stackRec: r, ts: r.ts });
         break;
-      case "clear": clearConsole(true); break;
+      case "clear": if (!ST.paused) clearConsole(true); break;
       case "error":
         addLog({ type: "error", msg: "Uncaught " + String(r.message || "Error").replace(/^Uncaught\s+/, ""),
                  stk: cleanStack(r.stack), src: r.file ? srcFromStack(r.file + ":" + r.line + ":" + r.col) : null, ts: r.ts });
@@ -2751,14 +2838,19 @@ function closeDevTools(silent) {
       const compactEditing = IS_MOBILE && Boolean(sourceEditor) && (keyboard || height < 420);
 
       root.style.setProperty("--glow-view-top", top + "px");
-      root.style.setProperty("--glow-view-left", (vv?.offsetLeft || 0) + "px");
-      root.style.setProperty("--glow-view-width", (vv?.width || innerWidth) + "px");
+      const left = vv?.offsetLeft || 0;
+      const width = vv?.width || innerWidth;
+      root.style.setProperty("--glow-view-left", left + "px");
+      root.style.setProperty("--glow-view-width", width + "px");
       root.style.setProperty("--glow-view-bottom", Math.max(0, innerHeight - top - height) + "px");
       root.style.setProperty("--glow-view-full-height", height + "px");
       root.style.setProperty("--glow-view-height", Math.floor(height * 0.94) + "px");
       root.style.setProperty("--glow-view-min", Math.floor(Math.min(200, height * 0.8)) + "px");
       root.classList.toggle("glow-keyboard", keyboard);
       root.classList.toggle("glow-source-editing", compactEditing);
+      if (htmlEditorOverlay?.isConnected) Object.assign(htmlEditorOverlay.style, {
+        left: left + "px", top: top + "px", width: width + "px", height: height + "px",
+      });
 
       if (active === replEl) keepCaretVisible();
       if (sourceEditor) {
@@ -3516,21 +3608,34 @@ function closeDevTools(silent) {
             (n.method === "GET" || !n.method && !["xhr", "fetch", "ws"].includes(n.type))) {
           const load = el("button", "mdt-chip");
           load.textContent = image ? "Load image preview" : "Load resource again";
+          let failure;
           load.addEventListener("click", async () => {
             load.disabled = true;
+            failure?.remove();
             if (image) {
               const img = el("img", "mdt-net-img");
               img.alt = "Response image preview";
               img.referrerPolicy = "no-referrer";
               if (new URL(entry.url).origin !== location.origin) img.crossOrigin = "anonymous";
-              img.addEventListener("error", () => { if (current()) note("Safari could not load the image preview."); }, { once: true });
+              img.addEventListener("load", () => { if (current()) load.remove(); }, { once: true });
+              img.addEventListener("error", () => {
+                if (!current()) return;
+                img.remove();
+                failure = note("Safari could not load the image preview.");
+                load.disabled = false;
+              }, { once: true });
               img.src = entry.url;
               netDetBody.appendChild(img);
               return;
             }
             const result = await refetch(entry);
             if (!current()) return;
-            if (result.body != null) entry._resp = result;
+            if (result.body == null) {
+              failure = note(result.note || "Safari did not expose a readable response.");
+              load.disabled = false;
+              return;
+            }
+            entry._resp = result;
             load.remove();
             showResponse(result);
           });
@@ -4084,7 +4189,9 @@ function closeDevTools(silent) {
   function computeWinners(blocks) {
     const win = Object.create(null);
     const order = [];
-    blocks.forEach(function (b, bi) { b.decls.forEach(function (d, di) { order.push({ b: bi, d: di, decl: d, inline: b.inline }); }); });
+    blocks.forEach(function (b, bi) { b.decls.forEach(function (d, di) {
+      if (!d.disabled) order.push({ b: bi, d: di, decl: d, inline: b.inline });
+    }); });
     const rank = function (o) { return o.decl.important ? (o.inline ? 0 : 1) : (o.inline ? 2 : 3); };
     order.slice().sort(function (x, y) { return rank(x) - rank(y) || x.b - y.b; }).forEach(function (o) {
       if (!(o.decl.prop in win)) win[o.decl.prop] = o.b + ":" + o.d;
@@ -4105,19 +4212,28 @@ function closeDevTools(silent) {
     refreshStyles();
   }
 
+  const disabledDeclarations = new WeakMap();
+  function styleDeclarations(style) {
+    const live = parseDecls(style);
+    const disabled = disabledDeclarations.get(style);
+    if (!disabled) return live;
+    for (const item of live) disabled.delete(item.prop);
+    return live.concat([...disabled.values()]);
+  }
+
   function showStylesPanel(node, filter) {
     stylesBody.textContent = "";
     if (!node || !node.tagName) return;
     const f = (filter || "").toLowerCase().trim();
     const matched = collectMatched(node);
-    const blocks = [{ inline: true, decls: parseDecls(node.style) }];
-    matched.rules.forEach(function (m) { blocks.push({ inline: false, m: m, decls: parseDecls(m.rule.style) }); });
+    const blocks = [{ inline: true, decls: styleDeclarations(node.style) }];
+    matched.rules.forEach(function (m) { blocks.push({ inline: false, m: m, decls: styleDeclarations(m.rule.style) }); });
     const winners = computeWinners(blocks);
     const visibleDecl = function (d) { return !f || d.prop.indexOf(f) >= 0 || d.val.toLowerCase().indexOf(f) >= 0; };
 
     blocks.forEach(function (b, bi) {
       const rules = b.decls.map(function (d, di) {
-        return { prop: d.prop, val: d.val, important: d.important, overridden: !matched.uncertain && winners[d.prop] !== bi + ":" + di };
+        return { ...d, overridden: !d.disabled && !matched.uncertain && winners[d.prop] !== bi + ":" + di };
       }).filter(visibleDecl);
       if (!b.inline && f && !rules.length && b.m.selector.toLowerCase().indexOf(f) < 0) return;
       if (b.inline) {
@@ -4138,8 +4254,8 @@ function closeDevTools(silent) {
     let anc = node.parentElement, depth = 0;
     while (anc && depth < 8) {
       const am = collectMatched(anc);
-      const ablocks = [{ inline: true, decls: parseDecls(anc.style).filter(function (d) { return INHERITED.test(d.prop); }) }];
-      am.rules.forEach(function (m) { ablocks.push({ inline: false, m: m, decls: parseDecls(m.rule.style).filter(function (d) { return INHERITED.test(d.prop); }) }); });
+      const ablocks = [{ inline: true, decls: styleDeclarations(anc.style).filter(function (d) { return INHERITED.test(d.prop); }) }];
+      am.rules.forEach(function (m) { ablocks.push({ inline: false, m: m, decls: styleDeclarations(m.rule.style).filter(function (d) { return INHERITED.test(d.prop); }) }); });
       const shown = ablocks.filter(function (b) { return b.decls.some(visibleDecl); });
       if (shown.length) {
         const h = el("div", "mdt-style-inh");
@@ -4150,7 +4266,7 @@ function closeDevTools(silent) {
         h.appendChild(link);
         stylesBody.appendChild(h);
         shown.forEach(function (b) {
-          const rules = b.decls.filter(visibleDecl).map(function (d) { return { prop: d.prop, val: d.val, important: d.important, overridden: false }; });
+        const rules = b.decls.filter(visibleDecl);
           const blk = buildStyleBlock(b.inline ? "style attribute" : b.m.selector, null, rules, b.inline ? anc : b.m.rule, { editable: true, deletable: true, addable: false, copyable: true });
           if (!b.inline) blk.insertBefore(sp("mdt-style-src", sheetLabel(b.m.href, b.m.owner)), blk.firstChild);
           blk.classList.add("inherited");
@@ -4967,12 +5083,12 @@ function buildSideValue(val, posCss) {
     /* Copy entire block button */
     var cpBlock = el("button","mdt-style-copy-btn");
     cpBlock.textContent="⎘"; cpBlock.title="Copy all rules";
-    cpBlock.addEventListener("click",function(e){
+    cpBlock.addEventListener("click",async function(e){
       e.stopPropagation();
       var txt = (opts.groupLabel||selectorText)+" {\n"+
-        rules.map(function(r){return "  "+r.prop+": "+r.val+";";}).join("\n")+
+        rules.filter(r => !r.disabled).map(function(r){return "  "+r.prop+": "+r.val+(r.important ? " !important" : "")+";";}).join("\n")+
         "\n}";
-      copyText(txt);
+      if (!await copyText(txt)) return;
       cpBlock.textContent="✓"; setTimeout(function(){cpBlock.textContent="⎘";},1200);
     });
     selRow.appendChild(cpBlock);
@@ -5000,7 +5116,7 @@ function buildSideValue(val, posCss) {
       rulesWrap.appendChild(eRow);
     } else {
       rules.forEach(function(rule) {
-        rulesWrap.appendChild(buildRuleRow(rule.prop, rule.val, node, Object.assign({}, opts, { important: !!rule.important, overridden: !!rule.overridden })));
+        rulesWrap.appendChild(buildRuleRow(rule.prop, rule.val, node, { ...opts, ...rule }));
       });
     }
     wrap.appendChild(rulesWrap);
@@ -5028,19 +5144,27 @@ function buildSideValue(val, posCss) {
     return m ? { val: m[1], prio: "important" } : { val: v, prio: "" };
   }
   function buildRuleRow(prop, val, node, opts) {
-    var row = el("div","mdt-style-rule" + (opts.overridden ? " overridden" : ""));
+    var row = el("div","mdt-style-rule" + (opts.overridden || opts.disabled ? " overridden" : ""));
     row.style.cssText += "position:relative;";
     if (opts.overridden) row.title = "Overridden by a declaration with higher priority";
 
     /* ── Checkbox (toggle on/off as inline override) ── */
-    var cb = el("input"); cb.type="checkbox"; cb.checked=true; cb.className="mdt-style-cb";
+    var cb = el("input"); cb.type="checkbox"; cb.checked=!opts.disabled; cb.className="mdt-style-cb";
     cb.title = "Toggle property";
+    cb.setAttribute("aria-label", "Toggle " + prop);
     cb.addEventListener("change",function() {
-      var active = cb.checked;
-      propSpan.style.opacity = valSpan.style.opacity = semiSpan.style.opacity = active?"1":"0.4";
-      propSpan.style.textDecoration = valSpan.style.textDecoration = active?"":"line-through";
-      if (active) node.style.setProperty(prop, val, opts.important ? "important" : "");
-      else node.style.removeProperty(prop);
+      try {
+        if (cb.checked) {
+          node.style.setProperty(prop, val, opts.important ? "important" : "");
+          disabledDeclarations.get(node.style)?.delete(prop);
+        } else {
+          const disabled = disabledDeclarations.get(node.style) || new Map();
+          node.style.removeProperty(prop);
+          disabled.set(prop, { prop, val, important: opts.important, disabled: true });
+          disabledDeclarations.set(node.style, disabled);
+        }
+      } catch (error) { toast("Could not change " + prop + ": " + error.message); }
+      refreshStyles();
     });
     row.appendChild(cb);
 
@@ -5084,9 +5208,9 @@ function buildSideValue(val, posCss) {
 
     /* Copy button */
     var cpBtn = el("button","mdt-style-action-btn"); cpBtn.textContent="⎘"; cpBtn.title="Copy rule";
-    cpBtn.addEventListener("click",function(e){
+    cpBtn.addEventListener("click",async function(e){
       e.stopPropagation();
-      copyText(prop+": "+val+";");
+      if (!await copyText(prop+": "+val+(opts.important ? " !important" : "")+";")) return;
       cpBtn.textContent="✓"; setTimeout(function(){cpBtn.textContent="⎘";},1000);
     });
     actions.appendChild(cpBtn);
@@ -5097,7 +5221,10 @@ function buildSideValue(val, posCss) {
       delBtn.style.color="var(--red)";
       delBtn.addEventListener("click",function(e){
         e.stopPropagation();
-        try { node.style.removeProperty(prop); } catch(ex){}
+        try {
+          node.style.removeProperty(prop);
+          disabledDeclarations.get(node.style)?.delete(prop);
+        } catch (error) { toast("Could not remove " + prop + ": " + error.message); return; }
         row.style.opacity="0"; row.style.transition="opacity .15s";
         setTimeout(function(){
           row.remove();
@@ -5120,13 +5247,17 @@ function buildSideValue(val, posCss) {
     span.style.display="none";
     row.insertBefore(inp, span.nextSibling);
     inp.focus(); inp.select();
+    const original = node.style.getPropertyValue(prop);
+    const priority = node.style.getPropertyPriority(prop);
 
     function commit() {
+      if (!inp.isConnected) return;
       var nv = inp.value.trim();
       if (nv && nv !== oldVal) {
         var pv = splitImportant(nv);
-        try { node.style.setProperty(prop, pv.val, pv.prio || (opts && opts.important ? "important" : "")); } catch(ex){}
-        span.textContent = nv;
+        if (!writeCssDeclaration(node.style, prop, pv.val, pv.prio || (opts.important ? "important" : ""))) {
+          node.style.setProperty(prop, original, priority);
+        }
       }
       inp.remove(); span.style.display="";
       refreshStyles();
@@ -5137,7 +5268,7 @@ function buildSideValue(val, posCss) {
     });
     inp.addEventListener("keydown",function(e){
       if (e.key==="Enter") { e.preventDefault(); inp.blur(); }
-      if (e.key==="Escape") { inp.remove(); span.style.display=""; return; }
+      if (e.key==="Escape") { inp.remove(); node.style.setProperty(prop, original, priority); span.style.display=""; return; }
       /* ↑↓ nudge numeric values */
       if (e.key==="ArrowUp"||e.key==="ArrowDown") {
         var m = inp.value.match(/^(-?\d+(?:\.\d+)?)(px|em|rem|%|vh|vw|pt|deg|ms|s)?(.*)$/);
@@ -5147,7 +5278,7 @@ function buildSideValue(val, posCss) {
           inp.value = parseFloat(n.toFixed(3)) + (m[2]||"") + (m[3]||"");
           e.preventDefault();
           /* Live preview while nudging */
-          try { node.style.setProperty(prop, inp.value); } catch(ex){}
+          if (!opts.disabled) node.style.setProperty(prop, inp.value, priority);
         }
       }
     });
@@ -5164,9 +5295,14 @@ function buildSideValue(val, posCss) {
     inp.focus(); inp.select();
 
     function commit() {
-      var np = inp.value.trim().toLowerCase();
+      if (!inp.isConnected) return;
+      var np = inp.value.trim();
+      if (!np.startsWith("--")) np = np.toLowerCase();
       if (np && np !== oldProp) {
-        try { node.style.removeProperty(oldProp); node.style.setProperty(np, val); } catch(ex){}
+        if (writeCssDeclaration(node.style, np, val, opts.important ? "important" : "")) {
+          node.style.removeProperty(oldProp);
+          disabledDeclarations.get(node.style)?.delete(oldProp);
+        }
       }
       inp.remove(); span.style.display="";
       refreshStyles();
@@ -5177,6 +5313,17 @@ function buildSideValue(val, posCss) {
       if (e.key==="Escape") { inp.remove(); span.style.display=""; }
       if (e.key==="Tab") { e.preventDefault(); inp.blur(); }
     });
+  }
+  function writeCssDeclaration(style, name, value, priority) {
+    try {
+      if (!CSS.supports(name, value)) throw new Error("Invalid CSS declaration");
+      style.setProperty(name, value, priority);
+      disabledDeclarations.get(style)?.delete(name);
+      return true;
+    } catch (error) {
+      toast(error.message + ": " + name);
+      return false;
+    }
   }
 
   /* ── Add new property (inline row) ── */
@@ -5197,8 +5344,10 @@ function buildSideValue(val, posCss) {
     propInp.focus();
 
     function commit() {
-      var p = propInp.value.trim().toLowerCase(), v = valInp.value.trim();
-      if (p && v) { var pv = splitImportant(v); try { node.style.setProperty(p, pv.val, pv.prio); } catch(ex){} }
+      if (!newRow.isConnected) return;
+      var p = propInp.value.trim(), v = valInp.value.trim();
+      if (!p.startsWith("--")) p = p.toLowerCase();
+      if (p && v) { var pv = splitImportant(v); if (!writeCssDeclaration(node.style, p, pv.val, pv.prio)) return; }
       refreshStyles();
     }
     function cancel() { newRow.remove(); }
@@ -5295,14 +5444,10 @@ function buildSideValue(val, posCss) {
   }
 
   function showDomContextMenu(node, x, y) {
+    activeDismiss?.();
     removeDomContextMenu();
     var menu = el("div");
     menu.style.cssText = "position:fixed;z-index:2147483647;background:var(--bg2);border:1px solid var(--bdr);border-radius:5px;box-shadow:0 6px 24px rgba(0,0,0,.8);font-size:12px;font-family:var(--ui);min-width:210px;overflow:hidden;padding:4px 0;";
-    /* Keep inside viewport */
-    var mx = Math.min(x, window.innerWidth  - 220);
-    var my = Math.min(y, window.innerHeight - 360);
-    menu.style.left = Math.max(4, mx) + "px";
-    menu.style.top  = Math.max(4, my) + "px";
     domCtxMenu = menu;
 
     function mkSep() {
@@ -5316,7 +5461,10 @@ function buildSideValue(val, posCss) {
       item.appendChild(ic); item.appendChild(lb);
       item.addEventListener("mouseenter", function(){ item.style.background="var(--bg3)"; });
       item.addEventListener("mouseleave", function(){ item.style.background=""; });
-      item.addEventListener("click", function(e){ e.stopPropagation(); removeDomContextMenu(); action(); });
+      item.addEventListener("click", function(e){
+        e.stopPropagation(); removeDomContextMenu();
+        try { action(); } catch (error) { toast("Could not apply " + label.toLowerCase() + ": " + error.message); }
+      });
       return item;
     }
 
@@ -5335,8 +5483,7 @@ function buildSideValue(val, posCss) {
       void copyText(node.outerHTML);
     }));
     menu.appendChild(mkItem("⎘",  "Copy selector", function() {
-      var sel = tagName + tagId + tagCls;
-      void copyText(sel);
+      void copyText(uniqueSelector(node));
     }));
 
     menu.appendChild(mkSep());
@@ -5408,16 +5555,22 @@ function buildSideValue(val, posCss) {
       }
     }, true));
 
-    SHADOW.appendChild(menu);
+    placeContextMenu(menu, x, y);
     onOutsideClick(menu, removeDomContextMenu);
   }
 
   /* ── Full HTML editor overlay ── */
+  let htmlEditorOverlay;
   function showHtmlEditor(node) {
+    htmlEditorOverlay?.remove();
     var overlay = el("div");
-    overlay.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.75);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;";
+    htmlEditorOverlay = overlay;
+    overlay.className = "mdt-html-editor";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-label", "Edit element HTML");
+    overlay.style.cssText = "position:fixed;top:0;left:0;width:100%;height:100dvh;z-index:2147483647;background:rgba(0,0,0,.75);display:flex;align-items:center;justify-content:center;padding:8px;box-sizing:border-box;";
     var box = el("div");
-    box.style.cssText = "background:var(--bg1);border:1px solid var(--bdr);border-radius:6px;width:100%;max-width:600px;display:flex;flex-direction:column;max-height:80vh;box-shadow:0 8px 40px rgba(0,0,0,.9);overflow:hidden;";
+    box.style.cssText = "background:var(--bg1);border:1px solid var(--bdr);border-radius:6px;width:100%;max-width:600px;display:flex;flex-direction:column;height:min(80dvh, 100%);box-shadow:0 8px 40px rgba(0,0,0,.9);overflow:hidden;";
     /* Header */
     var hdr = el("div"); hdr.style.cssText="display:flex;align-items:center;padding:10px 14px;border-bottom:1px solid var(--bdr);gap:8px;background:var(--bg2);flex-shrink:0;";
     var htitle = el("span"); htitle.style.cssText="font-size:12px;font-family:var(--ui);color:var(--wht);font-weight:600;flex:1;"; htitle.textContent="Edit as HTML — <"+(node.tagName||"").toLowerCase()+">";
@@ -5425,7 +5578,7 @@ function buildSideValue(val, posCss) {
     hdr.appendChild(htitle); hdr.appendChild(hint); box.appendChild(hdr);
     /* Textarea */
     var ta = el("textarea");
-    ta.style.cssText="flex:1;background:var(--bg);border:none;color:var(--wht);font-size:12px;font-family:var(--mono);padding:12px 14px;outline:none;resize:none;min-height:200px;overflow-y:auto;-webkit-appearance:none;tab-size:2;line-height:1.6;";
+    ta.style.cssText="flex:1;background:var(--bg);border:none;color:var(--wht);font-size:"+(IS_MOBILE ? "16px" : "12px")+";font-family:var(--mono);padding:8px 12px;outline:none;resize:none;min-height:0;overflow-y:auto;-webkit-appearance:none;tab-size:2;line-height:1.5;";
     ta.value = node.outerHTML; ta.spellcheck=false; ta.autocorrect="off"; ta.autocapitalize="off";
     box.appendChild(ta);
     /* Footer */
@@ -5438,7 +5591,8 @@ function buildSideValue(val, posCss) {
     footer.appendChild(applyBtn); footer.appendChild(cancelBtn); footer.appendChild(statusEl);
     box.appendChild(footer); overlay.appendChild(box);
     SHADOW.appendChild(overlay);
-    ta.focus();
+    syncPanelViewport();
+    if (!IS_MOBILE) ta.focus({ preventScroll: true });
 
     function doApply() {
       try {
@@ -5717,11 +5871,7 @@ function buildSideValue(val, posCss) {
     // Include the current HTML document as the first entry
     const docUrl = location.href;
     const docName = (location.pathname.split("/").filter(Boolean).pop()) || "index.html";
-    if (IS_MOBILE && !sourceInventory && ST.srcNavCollapsed) {
-      ST.srcNavCollapsed = false;
-      srcNav.classList.remove("collapsed");
-      srcNavToggle.classList.add("on");
-    }
+    if (IS_MOBILE && !sourceInventory && sourceNavMode === "page") setSourceNavigatorOpen(true);
     const list = new Map([[docUrl, { url: docUrl, type: "html", name: docName, isDoc: true }]]);
     const add = (url, type) => {
       if (/^(?:https?:|blob:)/.test(url) && !list.has(url)) list.set(url, { url, type });
@@ -5746,7 +5896,7 @@ function buildSideValue(val, posCss) {
     walkSheets(document.styleSheets);
     ST.srcFiles = [...list.values()];
     const signature = ST.srcFiles.map(file => file.type + ":" + file.url).join("\n");
-    if (sourceInventory !== signature || !srcNav.children.length) {
+    if (sourceNavMode === "page" && (sourceInventory !== signature || !srcNav.children.length)) {
       sourceInventory = signature;
       const previousScroll = srcNav.scrollTop;
       const tree = buildFileTree(ST.srcFiles);
@@ -5757,6 +5907,8 @@ function buildSideValue(val, posCss) {
 
     // Show empty state in editor if no tab open
     if (!ST.srcActiveTab) {
+      updateSourceControls();
+      sbLeft.replaceChildren(srcPrettyBtn);
       srcCode.textContent = "";
       const empty = el("div"); empty.id = "mdt-src-code-empty";
       var emptyInner = el("div");
@@ -5776,7 +5928,6 @@ function buildSideValue(val, posCss) {
   /* Snippets are global (extension storage), like Chrome's — loaded at boot.
      Older versions kept them in each site's localStorage: they are migrated
      the first time MobiDevTools runs on that site, then removed from the page. */
-  function loadSnippets() { /* cached in ST.snippets (see boot) */ }
   function saveSnippets() {
     try { glowRuntime.settings.set({ mdtSnippets: ST.snippets }).catch(function(){}); } catch(e){}
   }
@@ -5784,12 +5935,7 @@ function buildSideValue(val, posCss) {
   function genSnipId() { return "snip_"+ Date.now() + "_" + Math.random().toString(36).slice(2,6); }
 
   function showSnippetsNav() {
-    loadSnippets();
-    if (ST.srcNavCollapsed) {
-      ST.srcNavCollapsed = false;
-      srcNav.classList.remove("collapsed");
-      srcNavToggle.classList.add("on");
-    }
+    showSourceNavigator("snippets");
     srcNav.textContent = "";
     srcNav.style.display = "";
 
@@ -5811,13 +5957,6 @@ function buildSideValue(val, posCss) {
     var list = el("div"); list.id="mdt-snippets-list"; navWrap.appendChild(list);
     renderSnippetList(list);
 
-    /* Show empty state if no snippets */
-    if (!ST.snippets.length) {
-      var empty = el("div");
-      empty.style.cssText="padding:16px 12px;color:var(--dim);font-size:11px;font-family:var(--ui);text-align:center;line-height:1.7;";
-      empty.textContent="No snippets yet. Click + to create one.";
-      list.appendChild(empty);
-    }
   }
 
   function renderSnippetList(list) {
@@ -5833,7 +5972,8 @@ function buildSideValue(val, posCss) {
       return;
     }
     ST.snippets.forEach(function(snip) {
-      var row = el("div","mdt-snippet-item"+(ST.snippetActive===snip.id?" active":""));
+      var row = el("div","mdt-snippet-item"+(ST.srcActiveTab?.snipId===snip.id?" active":""));
+      row.dataset.snippet = snip.id;
 
       /* Icon */
       var ic = el("span","snip-icon"); ic.textContent="📝"; row.appendChild(ic);
@@ -5878,7 +6018,7 @@ function buildSideValue(val, posCss) {
       /* Right-click = context menu */
       row.addEventListener("contextmenu", function(e){
         e.preventDefault(); e.stopPropagation();
-        showSnippetContextMenu(snip, e.clientX, e.clientY, list);
+        showSnippetContextMenu(snip, e.clientX, e.clientY);
       });
 
       list.appendChild(row);
@@ -5925,7 +6065,9 @@ function buildSideValue(val, posCss) {
   }
 
   function createSnippet() {
-    var name = "Script snippet #"+(ST.snippets.length+1);
+    let index = ST.snippets.length + 1;
+    while (ST.snippets.some(item => item.name === "Script snippet #" + index)) index++;
+    var name = "Script snippet #"+index;
     var defaultCode = "// "+name+"\nconsole.log('Hello from MobiDevTools!');\n";
     var snip = { id:genSnipId(), name:name, code:defaultCode };
     ST.snippets.push(snip);
@@ -5935,47 +6077,9 @@ function buildSideValue(val, posCss) {
   }
 
   function openSnippetEditor(snip) {
-  ST.snippetActive = snip.id;
-  /* Mark active in list */
-  srcNav.querySelectorAll(".mdt-snippet-item").forEach(function(r) {
-    r.classList.remove("active");
-  });
-  /* Find the matching row and mark it */
-  var allRows = srcNav.querySelectorAll(".mdt-snippet-item");
-  for (var i = 0; i < allRows.length; i++) {
-    var nm = allRows[i].querySelector(".snip-name");
-    if (nm && nm.textContent === snip.name) {
-      allRows[i].classList.add("active");
-      break;
-    }
+    if (IS_MOBILE) srcNav.style.height = "28vh";
+    openSrcTab({ url: "__snip__" + snip.id, type: "js", name: snip.name, isSnippet: true, snipId: snip.id });
   }
-
-  /* On mobile: give the nav a smaller height (30vh) so that the editor
-     below has enough room. Do NOT close the nav: the user still sees the list. */
-  if (IS_MOBILE) {
-    ST.srcNavCollapsed = false;
-    srcNav.classList.remove("collapsed");
-    if (typeof srcNavToggle !== "undefined") srcNavToggle.classList.add("on");
-    srcNav.style.height = "28vh";
-  }
-
-  /* Add to open tabs as a special snippet tab */
-  var fakeFile = {
-    url: "__snip__" + snip.id,
-    type: "js",
-    name: snip.name,
-    isSnippet: true,
-    snipId: snip.id
-  };
-  ST.srcActiveTab = fakeFile;
-  if (!ST.srcOpenTabs.find(function(t) { return t.url === fakeFile.url; })) {
-    ST.srcOpenTabs.push(fakeFile);
-  }
-  renderFileTabs();
-
-  /* Render */
-  renderSnippetCode(snip);
-}
 
   function renderSnippetCode(snip) {
   srcCode.textContent = ""; srcCode.classList.remove("mdt-virt"); _srcView = null;
@@ -6125,6 +6229,7 @@ function updateWorkspaceStatusBar(fakeFile) {
   var sbLeft = $q("#mdt-src-statusbar .sb-left");
   if (!sbLeft) return;
   sbLeft.textContent = "";
+  sbCoverage.textContent = "Workspace";
 
   // Indicatore "modificato"
   if (fakeFile._dirty) {
@@ -6138,8 +6243,8 @@ function updateWorkspaceStatusBar(fakeFile) {
   // Download button
   var dlBtn = el("button");
   dlBtn.style.cssText = "background:" + (fakeFile._dirty ? "var(--org)" : "transparent") + ";border:" + (fakeFile._dirty ? "none" : "1px solid rgba(255,255,255,.3)") + ";color:" + (fakeFile._dirty ? "var(--glow-on-fill, #1e1e1e)" : "#fff") + ";border-radius:3px;padding:2px 10px;font-size:11px;font-weight:700;font-family:var(--ui);cursor:pointer;-webkit-tap-highlight-color:transparent;";
-  dlBtn.textContent = fakeFile._dirty ? "💾 Download" : "💾 Download";
-  dlBtn.title = "Download modified file (Ctrl+S)";
+  dlBtn.textContent = "💾 Download";
+  dlBtn.title = "Download workspace file (Ctrl+S)";
   dlBtn.addEventListener("click", function() {
     var match = fakeFile.url.match(/^workspace:\/\/([^\/]+)\/(.+)$/);
     if (!match) return;
@@ -6179,6 +6284,7 @@ function downloadWorkspaceFile(fileObj) {
     var hint = el("span"); hint.style.cssText="font-size:10px;color:rgba(255,255,255,.6);margin-left:8px;font-family:var(--ui);";
     hint.textContent="Ctrl+Enter";
     sbLeft.appendChild(hint);
+    sbCoverage.textContent = "Snippet";
   }
 
   function runSnippet(snip) {
@@ -6191,7 +6297,7 @@ function downloadWorkspaceFile(fileObj) {
     });
   }
 
-  function renameSnippet(snip, list) {
+  function renameSnippet(snip) {
     var nm = prompt("Rename snippet:", snip.name);
     if (!nm || !nm.trim()) return;
     snip.name = nm.trim();
@@ -6207,23 +6313,14 @@ function downloadWorkspaceFile(fileObj) {
     ST.snippets = ST.snippets.filter(function(s){return s.id!==snip.id;});
     saveSnippets();
     /* Close tab if open */
-    ST.srcOpenTabs = ST.srcOpenTabs.filter(function(t){return t.snipId!==snip.id;});
-    if (ST.snippetActive===snip.id) {
-      ST.snippetActive=null; ST.srcActiveTab=null;
-      srcCode.textContent="";
-      renderFileTabs();
-    }
+    closeSourceTabs(file => file.snipId === snip.id);
     showSnippetsNav();
   }
 
-  function showSnippetContextMenu(snip, x, y, list) {
-    /* Reuse DOM context menu approach */
-    var old = document.getElementById("__snip_ctx");
-    if (old) old.remove();
+  function showSnippetContextMenu(snip, x, y) {
+    activeDismiss?.();
     var menu = el("div"); menu.id="__snip_ctx";
     menu.style.cssText="position:fixed;z-index:2147483647;background:var(--bg2);border:1px solid var(--bdr);border-radius:5px;box-shadow:0 6px 24px rgba(0,0,0,.8);font-size:12px;font-family:var(--ui);min-width:170px;overflow:hidden;padding:4px 0;";
-    menu.style.left=Math.min(x,window.innerWidth-180)+"px";
-    menu.style.top=Math.min(y,window.innerHeight-160)+"px";
     function mkI(icon,label,action,danger){
       var item=el("div"); item.style.cssText="display:flex;align-items:center;gap:8px;padding:7px 14px;cursor:pointer;color:"+(danger?"var(--red)":"var(--wht)")+";transition:background .08s;-webkit-tap-highlight-color:transparent;";
       var ic=el("span"); ic.textContent=icon; ic.style.cssText="font-size:13px;width:18px;text-align:center;flex-shrink:0;";
@@ -6235,12 +6332,16 @@ function downloadWorkspaceFile(fileObj) {
       return item;
     }
     menu.appendChild(mkI("▶","Run snippet",function(){runSnippet(snip);}));
-    menu.appendChild(mkI("✏️","Rename",function(){renameSnippet(snip,list);}));
+    menu.appendChild(mkI("✏️","Rename",function(){renameSnippet(snip);}));
     menu.appendChild(mkI("📋","Copy code",function(){ void copyText(snip.code); }));
     menu.appendChild(mkI("🗑","Delete",function(){deleteSnippet(snip);},true));
-    SHADOW.appendChild(menu);
+    placeContextMenu(menu, x, y);
     onOutsideClick(menu, function(){ menu.remove(); });
   }
+  onLongPress(srcNav, event => event.target.closest("button, input") ? null : event.target.closest(".mdt-snippet-item"), (row, x, y) => {
+    const snip = ST.snippets.find(item => item.id === row.dataset.snippet);
+    if (snip) showSnippetContextMenu(snip, x, y);
+  });
   /* ════════════════════════════════════════════════════
    WORKSPACE — Import cartella locale (read-only)
    Funziona su Firefox Mobile, Firefox Desktop e Chrome.
@@ -6250,11 +6351,7 @@ function downloadWorkspaceFile(fileObj) {
 ST.workspaces = ST.workspaces || [];
 
 function showWorkspaceNav() {
-  if (IS_MOBILE && ST.srcNavCollapsed) {
-    ST.srcNavCollapsed = false;
-    srcNav.classList.remove("collapsed");
-    srcNavToggle.classList.add("on");
-  }
+  showSourceNavigator("workspace");
   srcNav.textContent = "";
   srcNav.style.display = "";
 
@@ -6274,8 +6371,15 @@ function showWorkspaceNav() {
   addBtn.style.cssText = "background:var(--acc);border:none;color:var(--glow-on-fill, #1e1e1e);border-radius:3px;padding:4px 10px;font-size:11px;font-weight:700;font-family:var(--ui);cursor:pointer;-webkit-tap-highlight-color:transparent;";
   addBtn.textContent = "+ Folder";
   addBtn.title = "Add another folder to workspace";
-  addBtn.addEventListener("click", pickWorkspaceFolder);
-  hdr.appendChild(addBtn);
+  addBtn.addEventListener("click", () => pickWorkspaceFiles(true));
+  const addFiles = addBtn.cloneNode(false);
+  addFiles.textContent = "+ Files";
+  addFiles.title = "Add individual files to workspace";
+  addFiles.addEventListener("click", () => pickWorkspaceFiles(false));
+  const actions = el("div"); actions.style.cssText = "display:flex;gap:6px;flex-shrink:0";
+  if ("webkitdirectory" in el("input")) actions.appendChild(addBtn);
+  actions.appendChild(addFiles);
+  hdr.appendChild(actions);
 
   wrap.appendChild(hdr);
 
@@ -6289,7 +6393,7 @@ function showWorkspaceNav() {
     empty.style.cssText = "padding:20px 14px;color:var(--dim);font-size:11px;font-family:var(--ui);text-align:center;line-height:1.8;";
     var ei = el("div"); ei.style.cssText = "font-size:32px;margin-bottom:10px;opacity:.4;"; ei.textContent = "📂";
     var et = el("div"); et.style.cssText = "color:var(--wht);opacity:.7;font-weight:600;margin-bottom:4px;"; et.textContent = "No folders loaded";
-    var es = el("div"); es.textContent = "Tap + Folder to add a project. You can add multiple folders.";
+    var es = el("div"); es.textContent = "Choose a folder or select individual source files.";
     empty.appendChild(ei); empty.appendChild(et); empty.appendChild(es);
     list.appendChild(empty);
   } else {
@@ -6345,15 +6449,7 @@ function renderWorkspaceCard(ws) {
     if (confirm('Remove workspace "' + ws.name + '"?')) {
       ST.workspaces = ST.workspaces.filter(function(w) { return w.id !== ws.id; });
       // Also close any open tabs of this workspace
-      ST.srcOpenTabs = ST.srcOpenTabs.filter(function(t) {
-        return !t.isWorkspace || !t.url.startsWith("workspace://" + ws.id + "/");
-      });
-      if (ST.srcActiveTab && ST.srcActiveTab.isWorkspace && ST.srcActiveTab.url.startsWith("workspace://" + ws.id + "/")) {
-        ST.srcActiveTab = ST.srcOpenTabs[ST.srcOpenTabs.length - 1] || null;
-        if (ST.srcActiveTab) loadSrcFile(ST.srcActiveTab, false);
-        else srcCode.textContent = "";
-      }
-      renderFileTabs();
+      closeSourceTabs(file => file.isWorkspace && file.url.startsWith("workspace://" + ws.id + "/"));
       showWorkspaceNav();
     }
   });
@@ -6384,19 +6480,18 @@ function renderWorkspaceCard(ws) {
   return card;
 }
 
-function pickWorkspaceFolder() {
+function pickWorkspaceFiles(directory) {
   var inp = document.createElement("input");
   inp.type = "file";
   inp.style.display = "none";
-  inp.setAttribute("webkitdirectory", "");
-  inp.setAttribute("directory", "");
+  if (directory) inp.setAttribute("webkitdirectory", "");
   inp.setAttribute("multiple", "");
 
   inp.addEventListener("change", function() {
     var files = Array.from(inp.files || []);
     if (!files.length) { inp.remove(); return; }
 
-    var rootName = files[0].webkitRelativePath.split("/")[0] || "workspace";
+    var rootName = files[0].webkitRelativePath.split("/")[0] || "Selected files";
 
     // If a workspace with the same name exists, add a suffix
     var existingNames = ST.workspaces.map(function(w) { return w.name; });
@@ -6436,6 +6531,7 @@ function pickWorkspaceFolder() {
     totalToLoad = validFiles.length;
 
     if (!totalToLoad) {
+      toast("No supported text files selected");
       logMsg("warn", "📁 No readable text files found in \"" + rootName + "\" (skipped " + skipped + ")");
       inp.remove();
       return;
@@ -6444,9 +6540,11 @@ function pickWorkspaceFolder() {
     logMsg("info", "📁 Loading " + totalToLoad + " files from \"" + finalName + "\"…");
 
     function finalize() {
-      ST.workspaces.push(newWs);
-      logMsg("info", "✅ Workspace \"" + finalName + "\" loaded: " + newWs.files.size + " files (" + skipped + " skipped)");
-      showWorkspaceNav();
+      if (newWs.files.size) {
+        ST.workspaces.push(newWs);
+        toast("Imported " + newWs.files.size + " file(s)" + (skipped ? " · " + skipped + " skipped" : ""));
+        if (sourceNavMode === "workspace") showWorkspaceNav();
+      } else toast("Could not read the selected files");
       inp.remove();
     }
 
@@ -6454,8 +6552,9 @@ function pickWorkspaceFolder() {
       var reader = new FileReader();
       reader.onload = function() {
         var ext = (f.name.split(".").pop() || "").toLowerCase();
-        newWs.files.set(f.webkitRelativePath, {
-          path: f.webkitRelativePath,
+        const path = f.webkitRelativePath || rootName + "/" + f.name;
+        newWs.files.set(path, {
+          path,
           name: f.name,
           content: reader.result,
           type: detectFileType(ext),
@@ -6466,12 +6565,14 @@ function pickWorkspaceFolder() {
         if (loaded === totalToLoad) finalize();
       };
       reader.onerror = function() {
+        skipped++;
         loaded++;
         if (loaded === totalToLoad) finalize();
       };
       reader.readAsText(f);
     });
   });
+  inp.addEventListener("cancel", () => inp.remove(), { once: true });
 
   inp.style.display = "none";
   SHADOW.appendChild(inp);
@@ -6551,18 +6652,7 @@ function renderWorkspaceTree(ws, container) {
           _content: f.content,
           _wsName: ws.name
         };
-        ST.srcActiveTab = fakeFile;
-        if (!ST.srcOpenTabs.find(function(t) { return t.url === fakeUrl; })) {
-          ST.srcOpenTabs.push(fakeFile);
-        }
-        renderFileTabs();
-        if (IS_MOBILE) {
-          ST.srcNavCollapsed = true;
-          srcNav.classList.add("collapsed");
-          if (typeof srcNavToggle !== "undefined") srcNavToggle.classList.remove("on");
-        }
-        renderSrcCode(f.content, fakeFile.type, fakeUrl);
-        updateStatusBar(fakeFile, f.content);
+        openSrcTab(fakeFile);
       }
       row.addEventListener("click", openWorkspaceFile);
     });
@@ -6572,21 +6662,31 @@ function renderWorkspaceTree(ws, container) {
 }
 
   function openSrcTab(f) {
-    ST.srcActiveTab = f;
-    if (!ST.srcOpenTabs.find(t=>t.url===f.url)) {
-      ST.srcOpenTabs.push(f);
+    ST.srcActiveTab = ST.srcOpenTabs.find(t => t.url === f.url) || f;
+    if (ST.srcActiveTab === f && !ST.srcOpenTabs.includes(f)) ST.srcOpenTabs.push(f);
+    renderFileTabs();
+    if (IS_MOBILE && !f.isSnippet) setSourceNavigatorOpen(false);
+    loadSrcFile(ST.srcActiveTab, false);
+  }
+
+  function closeSourceTabs(matches) {
+    ST.srcOpenTabs = ST.srcOpenTabs.filter(file => !matches(file));
+    if (ST.srcActiveTab && matches(ST.srcActiveTab)) {
+      ST.srcActiveTab = ST.srcOpenTabs.at(-1) || null;
+      if (ST.srcActiveTab) loadSrcFile(ST.srcActiveTab, false);
+      else {
+        sourceLoad?.abort();
+        _srcView = null;
+        srcCode.classList.remove("mdt-virt");
+        collectSources();
+      }
     }
     renderFileTabs();
-    /* On mobile: collapse nav to give editor full space */
-    if (IS_MOBILE && !ST.srcNavCollapsed) {
-      ST.srcNavCollapsed = true;
-      srcNav.classList.add("collapsed");
-      if (typeof srcNavToggle !== "undefined") srcNavToggle.classList.remove("on");
-    }
-    loadSrcFile(f, false);
   }
 
   function renderFileTabs() {
+    updateSourceControls();
+    srcNav.querySelectorAll(".mdt-snippet-item").forEach(row => row.classList.toggle("active", row.dataset.snippet === ST.srcActiveTab?.snipId));
     srcFileTabs.textContent = "";
     ST.srcOpenTabs.forEach(f => {
       const tab = el("div","mdt-filetab"+(ST.srcActiveTab&&ST.srcActiveTab.url===f.url?" active":""));
@@ -6595,13 +6695,7 @@ function renderWorkspaceTree(ws, container) {
       const cls = el("button","mdt-filetab-close"); cls.textContent = "✕"; cls.setAttribute("aria-label", "Close " + (f.name || f.url)); tab.appendChild(cls);
       cls.addEventListener("click", e => {
         e.stopPropagation();
-        ST.srcOpenTabs = ST.srcOpenTabs.filter(t=>t.url!==f.url);
-        if (ST.srcActiveTab&&ST.srcActiveTab.url===f.url) {
-          ST.srcActiveTab = ST.srcOpenTabs[ST.srcOpenTabs.length-1]||null;
-          if (ST.srcActiveTab) loadSrcFile(ST.srcActiveTab,false);
-          else { sourceLoad?.abort(); _srcView = null; srcCode.textContent=""; collectSources(); }
-        }
-        renderFileTabs();
+        closeSourceTabs(file => file.url === f.url);
       });
       tab.addEventListener("click", () => { ST.srcActiveTab=f; renderFileTabs(); loadSrcFile(f,false); });
       srcFileTabs.appendChild(tab);
@@ -6732,7 +6826,8 @@ function renderWorkspaceTree(ws, container) {
         const i = lines.findIndex(function (l) { return l.indexOf(first) >= 0; });
         if (i >= 0) target = i;
       }
-      setTimeout(function () { gotoSrcLine(target); }, 30);
+      const focusedView = _srcView;
+      requestAnimationFrame(() => { if (_srcView === focusedView) gotoSrcLine(target); });
     }
   }
   function buildSrcLine(i) {
@@ -6776,12 +6871,15 @@ function renderWorkspaceTree(ws, container) {
     v.view.appendChild(frag);
   }
   let _paintQ = false;
+  new ResizeObserver(() => {
+    if (_srcView && visible && ST.activeTab === "sources") paintSrc();
+  }).observe(srcEditorEl);
   srcEditorEl.addEventListener("scroll", function () {
     if (_paintQ) return; _paintQ = true;
     requestAnimationFrame(function () { _paintQ = false; paintSrc(); });
   }, { passive: true });
   function gotoSrcLine(i) {
-    const v = _srcView; if (!v) return;
+    const v = _srcView; if (!v || !Number.isFinite(i)) return;
     i = Math.max(0, Math.min(v.lines.length - 1, i));
     v.mark = i;
     const vp = srcEditorEl.clientHeight || 400;
@@ -6815,6 +6913,20 @@ function renderWorkspaceTree(ws, container) {
   }
   /* Find in file */
   function findInSource(q, backwards) {
+    if (!q) return null;
+    const editor = srcCode.querySelector(".mdt-snip-ta");
+    if (editor) {
+      const matches = [];
+      const text = editor.value.toLowerCase(), needle = q.toLowerCase();
+      for (let index = text.indexOf(needle); index !== -1; index = text.indexOf(needle, index + needle.length)) matches.push(index);
+      if (!matches.length) return null;
+      let index = backwards ? matches.findLastIndex(at => at < editor.selectionStart) :
+        matches.findIndex(at => at >= editor.selectionEnd);
+      if (index < 0) index = backwards ? matches.length - 1 : 0;
+      editor.focus({ preventScroll: true });
+      editor.setSelectionRange(matches[index], matches[index] + q.length);
+      return { n: index + 1, of: matches.length };
+    }
     const v = _srcView; if (!v || !q) return 0;
     const ql = q.toLowerCase();
     const hits = [];
@@ -6839,8 +6951,8 @@ function renderWorkspaceTree(ws, container) {
     if (!ST.srcBreakpoints.has(url)) ST.srcBreakpoints.set(url, new Set());
     const bps = ST.srcBreakpoints.get(url);
     if (_srcView && _srcView.url === url) _srcView.bps = bps;
-    if (bps.has(line)) { bps.delete(line); rowEl.classList.remove("bp"); }
-    else { bps.add(line); rowEl.classList.add("bp"); }
+    if (bps.has(line)) { bps.delete(line); rowEl?.classList.remove("bp"); }
+    else { bps.add(line); rowEl?.classList.add("bp"); }
     renderBreakpoints();
   }
 
@@ -6850,6 +6962,7 @@ function renderWorkspaceTree(ws, container) {
   var srcCtxMenu = null;
 
   function showSrcContextMenu(url, lineNum, rowEl, lineText, x, y) {
+    activeDismiss?.();
     /* Remove any existing menu */
     if (srcCtxMenu) { srcCtxMenu.remove(); srcCtxMenu = null; }
 
@@ -6869,10 +6982,6 @@ function renderWorkspaceTree(ws, container) {
     ].join(";");
 
     /* Position — keep inside viewport */
-    var mx = Math.min(x, window.innerWidth - 220);
-    var my = Math.min(y, window.innerHeight - 320);
-    menu.style.left = mx + "px";
-    menu.style.top  = my + "px";
     srcCtxMenu = menu;
 
     /* ── Helpers ── */
@@ -6931,7 +7040,7 @@ function renderWorkspaceTree(ws, container) {
     var hasBp = ST.srcBreakpoints.has(url) && ST.srcBreakpoints.get(url).has(lineNum);
     menu.appendChild(mkItem(
       hasBp ? "🔴" : "⚪",
-      hasBp ? "Remove breakpoint" : "Add breakpoint",
+      hasBp ? "Remove line bookmark" : "Add line bookmark",
       "Click line number",
       function() { toggleBreakpoint(url, lineNum, rowEl); }
     ));
@@ -6988,7 +7097,9 @@ function renderWorkspaceTree(ws, container) {
     menu.appendChild(mkItem("🔢", "Go to line…", "", function() {
       var n = prompt("Go to line:", "");
       if (!n) return;
-      gotoSrcLine(parseInt(n, 10) - 1);
+      const line = Number(n);
+      if (!Number.isInteger(line) || line < 1 || line > (_srcView?.lines.length || 0)) toast("Enter a line number in this file");
+      else gotoSrcLine(line - 1);
     }));
 
     /* ── Pretty print ── */
@@ -6998,11 +7109,7 @@ function renderWorkspaceTree(ws, container) {
       ST.srcPrettyPrint ? "✓" : " ",
       "Pretty print { }",
       "",
-      function() {
-        ST.srcPrettyPrint = !ST.srcPrettyPrint;
-        srcPrettyBtn.style.color = ST.srcPrettyPrint ? "var(--glow-status-active, var(--acc))" : "#fff";
-        if (ST.srcActiveTab) loadSrcFile(ST.srcActiveTab, true);
-      }
+      togglePretty
     ));
 
     menu.appendChild(mkItem("💾", "Download file", "", function() {
@@ -7011,13 +7118,7 @@ function renderWorkspaceTree(ws, container) {
       dlText(ST.srcActiveTab.name || "source.js", txt);
     }));
 
-    SHADOW.appendChild(menu);
-
-    /* Position: stay inside the viewport */
-    var safeX = Math.min(x, window.innerWidth  - 225);
-    var safeY = Math.min(y, window.innerHeight - 340);
-    menu.style.left = Math.max(4, safeX) + "px";
-    menu.style.top  = Math.max(4, safeY) + "px";
+    placeContextMenu(menu, x, y);
 
     /* Close on outside click or Escape */
     onOutsideClick(menu, closeMenu);
@@ -7031,16 +7132,17 @@ function renderWorkspaceTree(ws, container) {
       lines.forEach(line => {
         total++;
         const item = el("div","mdt-dbg-bp-item");
-        const cb = el("div","mdt-dbg-bp-cb checked"); item.appendChild(cb);
+        const cb = el("button","mdt-dbg-bp-cb checked"); item.appendChild(cb);
+        cb.setAttribute("aria-label", "Remove bookmark from line " + line);
         const lbl = el("div","mdt-dbg-bp-label"); lbl.textContent = fname; lbl.title=url; item.appendChild(lbl);
         const loc = sp("mdt-dbg-bp-loc", ":"+line); item.appendChild(loc);
-        cb.addEventListener("click", e=>{ e.stopPropagation(); cb.classList.toggle("checked"); });
-        item.addEventListener("click", () => { const f=ST.srcFiles.find(f=>f.url===url); if(f)openSrcTab(f); });
+        cb.addEventListener("click", e => { e.stopPropagation(); toggleBreakpoint(url, line, _srcView?.url === url ? _srcView.rows.get(line - 1) : null); });
+        item.addEventListener("click", () => openSourceAt(url, line));
         bpBody.appendChild(item);
       });
     });
     if (!total) {
-      const e=el("div","mdt-dbg-empty"); e.textContent="No breakpoints"; bpBody.appendChild(e);
+      const e=el("div","mdt-dbg-empty"); e.textContent="No line bookmarks"; bpBody.appendChild(e);
     }
   }
 
@@ -7195,6 +7297,7 @@ function renderWorkspaceTree(ws, container) {
 
   function renderStorage() {
     /* Build left nav */
+    if (!appCurrentSection) appCurrentSection = "local";
     appNav.textContent = "";
     APP_NAV.forEach(function(sec) {
       var hdr = el("div","mdt-app-section-hdr"); hdr.textContent = sec.section; appNav.appendChild(hdr);
@@ -7209,7 +7312,7 @@ function renderWorkspaceTree(ws, container) {
           navItem.classList.add("sel");
           loadAppSection(item.id);
           /* Mobile: close nav after selection */
-          if (IS_MOBILE) appNav.classList.remove("mobile-open");
+          if (IS_MOBILE) setStorageNavigator(false);
         });
         appNav.appendChild(navItem);
         /* Expandable: add sub-items */
@@ -7226,12 +7329,11 @@ function renderWorkspaceTree(ws, container) {
       });
     });
 
-    /* Load default section on first open */
-    if (!appCurrentSection) { appCurrentSection="local"; loadAppSection("local"); }
-    else loadAppSection(appCurrentSection);
+    loadAppSection(appCurrentSection);
   }
 
   let appRevision = 0;
+  let appClearing = false;
   let appManifestRequest;
   let idbSelection = 0;
   function loadAppSection(id) {
@@ -7245,6 +7347,9 @@ function renderWorkspaceTree(ws, container) {
     appFilter.value = "";
     appCurrentRows = [];
     appSelRow = null;
+    const canClear = ["local", "session", "cookies"].includes(id) || id === "cache" && Boolean(window.caches);
+    appClearBtn.disabled = !canClear || appClearing;
+    appClearBtn.title = canClear ? "Clear this storage section" : "This section has no page-accessible clear operation";
     try {
       switch (id) {
         case "local": loadKeyValueStore("localStorage", localStorage); break;
@@ -7364,10 +7469,28 @@ function renderWorkspaceTree(ws, container) {
     onLongPress(node, event => event.target.closest("input,textarea") ? null : node, fn);
   }
 
-  /* ── Cookies (document.cookie: HttpOnly cookies are not visible to pages) ── */
+  function visibleCookies() {
+    return document.cookie.split(";").map(entry => entry.trim()).filter(Boolean).map(entry => {
+      const eq = entry.indexOf("=");
+      return { name: eq < 0 ? entry : entry.slice(0, eq), val: eq < 0 ? "" : entry.slice(eq + 1) };
+    });
+  }
+  function deleteVisibleCookie(name) {
+    const dirs = location.pathname.split("/").filter(Boolean);
+    const paths = new Set(["/"]);
+    let path = "";
+    for (const dir of dirs) { path += "/" + dir; paths.add(path); paths.add(path + "/"); }
+    const labels = location.hostname.split(".");
+    const domains = ["", ...labels.slice(0, -1).map((_, index) => "; domain=" + labels.slice(index).join("."))];
+    const secure = location.protocol === "https:" ? "; Secure" : "";
+    for (const domain of domains) for (const path of paths) {
+      document.cookie = name + "=; Max-Age=0; path=" + path + domain + secure;
+    }
+  }
+
+  /* ── Cookies exposed through document.cookie ── */
   function loadCookiesTable() {
-    const raw = document.cookie.split(";").map(function (c) { return c.trim(); }).filter(Boolean);
-    const rows = raw.map(function (c) { const eq = c.indexOf("="); return { name: eq > -1 ? c.slice(0, eq) : c, val: eq > -1 ? c.slice(eq + 1) : "" }; });
+    const rows = visibleCookies();
     appCurrentRows = rows.map(function (r) { return [r.name, r.val]; });
     const table = el("table", "mdt-app-table");
     const hr = el("tr"); ["Name", "Value", "Size", ""].forEach(function (h) { const th = el("th"); th.textContent = h; hr.appendChild(th); });
@@ -7382,20 +7505,17 @@ function renderWorkspaceTree(ws, container) {
         throw new Error("Safari did not make the new cookie visible on this page.");
       }
     };
-    const delCookie = function (n) {
-      const host = location.hostname.split(".");
-      const domains = [""];
-      for (let i = 0; i < host.length - 1; i++) domains.push("; domain=." + host.slice(i).join("."));
-      const paths = ["/"].concat(location.pathname.split("/").filter(Boolean).reduce(function (acc, p) { acc.push((acc[acc.length - 1] || "") + "/" + p); return acc; }, []));
-      domains.forEach(function (d) { paths.forEach(function (p) { document.cookie = n + "=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=" + p + d; }); });
-    };
     rows.forEach(function (r) {
       const tr = el("tr");
       const tn = el("td"); tn.textContent = r.name;
       const tv = el("td"); tv.textContent = SET.maskCredentials ? maskedValue : r.val; tv.title = "Double-click to edit";
       const ts2 = el("td"); ts2.textContent = (r.name.length + r.val.length) + " B";
       const td = el("td"); const del = el("button", "mdt-app-tbtn danger"); del.textContent = "✕";
-      del.addEventListener("click", function (e) { e.stopPropagation(); saveStorage(() => delCookie(r.name)); });
+      del.title = "Delete visible cookie " + r.name;
+      del.addEventListener("click", function (e) { e.stopPropagation(); saveStorage(() => {
+        deleteVisibleCookie(r.name);
+        if (visibleCookies().some(cookie => cookie.name === r.name)) throw new Error("Safari still exposes this cookie after deletion.");
+      }); });
       td.appendChild(del);
       tr.appendChild(tn); tr.appendChild(tv); tr.appendChild(ts2); tr.appendChild(td);
       tr.addEventListener("click", function () { tbody.querySelectorAll("tr").forEach(function (x) { x.classList.remove("sel"); }); tr.classList.add("sel"); let dec = r.val; try { dec = decodeURIComponent(r.val); } catch (e) {} showPreview(SET.maskCredentials ? maskedValue : dec); });
@@ -7414,7 +7534,7 @@ function renderWorkspaceTree(ws, container) {
     tbody.appendChild(add);
     table.appendChild(tbody);
     appTableWrap.appendChild(table);
-    const hint = el("div", "mdt-app-hint"); hint.textContent = rows.length + " cookie(s) visible to the page. HttpOnly cookies are hidden from pages — see them in Network › Headers (Cookie / Set-Cookie).";
+    const hint = el("div", "mdt-app-hint"); hint.textContent = rows.length + " cookie(s) visible to the page. Safari keeps HttpOnly cookies and wire Cookie/Set-Cookie headers private from page scripts.";
     appTableWrap.appendChild(hint);
   }
 
@@ -7665,26 +7785,29 @@ function renderWorkspaceTree(ws, container) {
   }
 
   /* ── Clear current section ── */
-  function appClearCurrent() {
-    var id = appCurrentSection;
-    if (!id) return;
-    if (id==="local") { if(confirm("Clear localStorage?")){localStorage.clear();loadAppSection(id);} }
-    else if (id==="session") { if (confirm("Clear the page’s sessionStorage?")) saveStorage(() => {
-      const keys = Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.key(index));
-      keys.filter(key => key != null && !key.startsWith("glow:")).forEach(key => sessionStorage.removeItem(key));
-    }); }
-    else if (id==="cookies") {
-      if(confirm("Clear all cookies?")) {
-        document.cookie.split(";").forEach(function(c){
-          var n=c.split("=")[0].trim();
-          document.cookie=n+"=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/";
-        }); loadAppSection(id);
+  async function appClearCurrent() {
+    const id = appCurrentSection;
+    const label = { local: "localStorage", session: "page sessionStorage", cookies: "cookies visible to this page", cache: "Cache Storage" }[id];
+    if (!label || appClearBtn.disabled || !confirm("Clear " + label + "?")) return;
+    appClearing = appClearBtn.disabled = true;
+    try {
+      if (id === "local") localStorage.clear();
+      else if (id === "session") {
+        const keys = Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.key(index));
+        keys.filter(key => key != null && !key.startsWith("glow:")).forEach(key => sessionStorage.removeItem(key));
+      } else if (id === "cookies") {
+        for (const name of new Set(visibleCookies().map(cookie => cookie.name))) deleteVisibleCookie(name);
+        if (visibleCookies().length) throw new Error("Some cookies could not be removed.");
+      } else {
+        const keys = await caches.keys();
+        await Promise.all(keys.map(key => caches.delete(key)));
       }
-    } else if (id==="cache") {
-      if(confirm("Clear all caches?")) {
-        caches.keys().then(function(ks){return Promise.all(ks.map(function(k){return caches.delete(k);}));})
-        .then(function(){ loadAppSection(id); });
-      }
+      toast("Cleared " + label);
+    } catch (error) {
+      toast("Could not completely clear " + label + ": " + error.message);
+    } finally {
+      appClearing = false;
+      loadAppSection(appCurrentSection);
     }
   }
 
@@ -7703,14 +7826,14 @@ function renderWorkspaceTree(ws, container) {
       body:"Glow gives you a full developer toolbox right inside your mobile browser. This guide will walk you through every feature step by step.",
       action:null, tab:null },
     { icon:"📏", title:"Resize the Panel", subtitle:"Drag to make it bigger or smaller",
-      body:"Grab the drag handle at the top of the panel and pull it up or down. On mobile, use your finger. The panel remembers its size during your session.",
+      body:"Drag the top handle to resize. Tap the square beside minimize to fill the visible page. Tap it again to restore the previous height.",
       highlight:"#mdt-handle", action:null, tab:null },
     { icon:"🏠", title:"Elements — Inspect the DOM", subtitle:"See the full HTML structure",
       body:"The Elements tab shows every HTML element on the page in a collapsible tree. Click ▶ to expand a node. Click any row to select it and see its styles on the right.",
       highlight:null, action:function(){switchTab("elements");renderDom(document.documentElement);}, tab:"elements" },
     { icon:"🎯", title:"Pick Any Element", subtitle:"Click on the page to inspect it",
       body:"Click the cursor icon (←) in the Elements toolbar to activate the inspector. Then tap any element on the page — it highlights blue and jumps to it in the tree. Press Esc to cancel.",
-      highlight:null, action:function(){switchTab("elements");setTimeout(startInspect,400);}, tab:"elements" },
+      highlight:null, action:function(){switchTab("elements");startInspect();}, tab:"elements" },
     { icon:"🎨", title:"Edit CSS Live", subtitle:"Click any value in the Styles panel to edit",
       body:"Select an element, then look at the Styles sidebar on the right. Tap any CSS value to edit it. Press Enter to apply — the change happens instantly on the page. Use ↑/↓ to nudge numbers.",
       action:function(){switchTab("elements");}, tab:"elements" },
@@ -7719,13 +7842,13 @@ function renderWorkspaceTree(ws, container) {
       action:function(){switchTab("elements");}, tab:"elements" },
     { icon:"⌨️", title:"Console & REPL", subtitle:"Run JavaScript right in the page",
       body:"The Console tab shows all page logs, errors and warnings. The REPL at the bottom lets you type JavaScript and run it in the page context. Try: document.title and press Enter.",
-      action:function(){switchTab("console");setTimeout(function(){replEl.focus();},200);}, tab:"console" },
-    { icon:"📡", title:"Network Monitor", subtitle:"Watch every HTTP request",
-      body:"The Network tab shows requests visible to the page — documents, scripts, styles, images, fetch/XHR, even the ones loaded before you opened Glow, when Resource Timing provides them. Tap a row for headers, payload, the response body (fetch/XHR), a JSON preview and timings. Filter with status:404, method:post, domain:… or -text. Copy any request as cURL or fetch(), export everything as HAR.",
+      action:function(){switchTab("console");replEl.focus();}, tab:"console" },
+    { icon:"📡", title:"Network Monitor", subtitle:"Inspect requests Safari exposes to the page",
+      body:"Tap a request for the available headers, payload, response, preview and timings. Filter with status:404, method:post, domain:… or -text. Copy captured HTTP requests as cURL or fetch(), or export the log as HAR.",
       action:function(){switchTab("network");}, tab:"network" },
-    { icon:"📄", title:"Sources — Browse Scripts", subtitle:"View and debug loaded files",
-      body:"The Sources tab shows all JS and CSS files loaded by the page. Click a file to view its source with syntax highlighting. Click a line number to set a breakpoint. Use { } to pretty-print.",
-      action:function(){switchTab("sources");collectSources();}, tab:"sources" },
+    { icon:"📄", title:"Sources — Browse Scripts", subtitle:"View files, bookmark lines and add logpoints",
+      body:"Select a file to view the available source with syntax highlighting. Tap a line number to bookmark it. Use { } to pretty-print. The Debugger sidebar offers watch expressions and logpoints.",
+      action:function(){switchTab("sources");showSourceNavigator("page");collectSources();}, tab:"sources" },
     { icon:"🗄", title:"Application — Storage & Cookies", subtitle:"Inspect and delete stored data",
       body:"The Application tab shows localStorage, sessionStorage, Cookies, IndexedDB, Cache Storage and Service Workers. Click any row to preview its value.",
       action:function(){switchTab("storage");}, tab:"storage" },

@@ -30,6 +30,7 @@
       b.forEach((r) => { try { fn(r); } catch (e) {} });
       return () => this.subs.delete(fn);
     },
+    flush,
     listenersFor() { return null; },
     unwrap
   };
@@ -39,6 +40,7 @@
      task: the page never waits for MobiDevTools to render anything. */
   let queued = [];
   function flush() {
+    clearTimeout(flushTimer);
     flushTimer = null;
     const batch = queued;
     queued = [];
@@ -338,24 +340,31 @@
     let name = ""; try { name = opts.name || ""; } catch (e) {}
     const s = newStore(name || "Store " + (STORES.length + 1), "connect");
     const conn = waive({});
-    const send = (msg) => s.listeners.slice().forEach((l) => { try { l(msg); } catch (e) {} });
+    const send = (msg) => {
+      let delivered = false;
+      for (const listener of s.listeners.slice()) {
+        try { listener(msg); delivered = true; } catch {}
+      }
+      if (!delivered) throw new Error("The connected store has no listener that accepted the message.");
+    };
     publish(function (state) { record(s, { type: "@@INIT" }, state); }, conn, { defineAs: "init" });
     publish(function (action, state) { record(s, action, state); }, conn, { defineAs: "send" });
     publish(function (listener) {
-      const l = unwrap(listener); s.listeners.push(l);
-      return publish(function () { const i = s.listeners.indexOf(l); if (i >= 0) s.listeners.splice(i, 1); }, W);
+      const l = unwrap(listener);
+      if (typeof l !== "function") return publish(function () {}, W);
+      s.listeners.push(l); H.storeVersion++;
+      return publish(function () { const i = s.listeners.indexOf(l); if (i >= 0) { s.listeners.splice(i, 1); H.storeVersion++; } }, W);
     }, conn, { defineAs: "subscribe" });
-    publish(function () { s.listeners.length = 0; }, conn, { defineAs: "unsubscribe" });
+    publish(function () { s.listeners.length = 0; H.storeVersion++; }, conn, { defineAs: "unsubscribe" });
     publish(function (m) { record(s, { type: "@@ERROR", message: String(m) }, undefined); }, conn, { defineAs: "error" });
     s.jump = (i) => {
-      let json = "null";
-      try { json = W.JSON.stringify(s.actions[i].state); } catch (e) {}
+      const json = W.JSON.stringify(s.actions[i].state);
+      if (json == null) throw new Error("This action has no serializable state snapshot.");
       send({ type: "DISPATCH", payload: { type: "JUMP_TO_STATE", index: i, actionId: i }, state: json });
       s.current = i; H.storeVersion++;
     };
     s.dispatch = (action) => {
-      let json = "{}";
-      try { json = W.JSON.stringify(action); } catch (e) {}
+      const json = W.JSON.stringify(action);
       send({ type: "ACTION", payload: json });
     };
     return conn;

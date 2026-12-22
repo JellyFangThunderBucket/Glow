@@ -947,6 +947,17 @@
     const selected = new Set(CATS.map((c) => c.id));
     const storeKey = () => "last:" + location.origin + location.pathname;
 
+    async function runAfterReload(cats) {
+      if (!cats.length) { api.toast("Select at least one category"); return; }
+      const pending = { url: location.origin + location.pathname, at: Date.now(), cats };
+      try {
+        await api.storage.set("pending", pending);
+        const saved = await api.storage.get("pending", null);
+        if (saved?.at !== pending.at || saved?.url !== pending.url) throw new Error("Safari did not save the audit settings.");
+        api.page.reload();
+      } catch (error) { api.toast("Could not schedule an audit after reload: " + error.message); }
+    }
+
     function startScreen() {
       wrap.textContent = "";
       const s = ui.el("div", "ph-start");
@@ -963,9 +974,8 @@
       s.appendChild(ui.el("div", "ph-sub", "Mode: " + (api.isMobile ? "mobile" : "desktop") + " thresholds · viewport " + innerWidth + "×" + innerHeight + " @" + (window.devicePixelRatio || 1) + "x"));
       const btns = ui.el("div", "ph-btns");
       const run = ui.el("button", "ph-btn", "Analyze page"); run.addEventListener("click", () => analyze());
-      const reload = ui.el("button", "ph-btn sec", "Reload & analyze"); reload.addEventListener("click", () => {
-        api.storage.set("pending", { url: location.origin + location.pathname, at: Date.now(), cats: Array.from(selected) }).then(() => api.page.reload());
-      });
+      const reload = ui.el("button", "ph-btn sec", "Reload & analyze");
+      reload.addEventListener("click", () => runAfterReload(Array.from(selected)));
       btns.appendChild(run); btns.appendChild(reload);
       s.appendChild(btns);
       if (lastReport) { const back = ui.button("‹ Back to the last report", () => render(lastReport)); s.appendChild(back); }
@@ -993,7 +1003,8 @@
         render(rep, prev);
         api.console.info("Pharos: " + Object.values(rep.categories).map((c) => c.title + " " + (c.score == null ? "—" : c.score)).join(" · "));
       } catch (e) {
-        wrap.textContent = ""; wrap.appendChild(ui.empty("Analysis failed: " + e.message));
+        startScreen();
+        wrap.prepend(ui.empty("Analysis failed: " + e.message));
       }
       running = false;
     }
@@ -1012,7 +1023,7 @@
       wrap.appendChild(ui.el("div", "ph-meta", new Date(rep.fetchTime).toLocaleString() + " · " + rep.mode + " · " + rep.viewport + " · " + (rep.duration / 1000).toFixed(1) + " s" + (prev && prev.at ? " · compared with " + new Date(prev.at).toLocaleString() : "")));
       const acts = ui.el("div", "ph-actions");
       acts.appendChild(ui.button("↻ Analyze again", () => analyze(Object.keys(rep.categories))));
-      acts.appendChild(ui.button("Reload & analyze", () => api.storage.set("pending", { url: location.origin + location.pathname, at: Date.now(), cats: Object.keys(rep.categories) }).then(() => api.page.reload())));
+      acts.appendChild(ui.button("Reload & analyze", () => runAfterReload(Object.keys(rep.categories))));
       acts.appendChild(ui.button("⬇ HTML report", () => ui.download("pharos-" + location.hostname + ".html", reportToHTML(rep), "text/html")));
       acts.appendChild(ui.button("⬇ JSON", () => ui.download("pharos-" + location.hostname + ".json", reportToJSON(rep), "application/json")));
       acts.appendChild(ui.button("Settings", () => startScreen()));

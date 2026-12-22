@@ -85,7 +85,7 @@
     container.appendChild(wrap);
 
     let storeIdx = 0, selected = -1, view = "action", filter = "", timer = null, lastVersion = -1, visible = false, follow = true;
-    let shownAction, shownView, dispatchDraft = "";
+    let shownAction, shownView, shownControl, dispatchDraft = "";
     let shownStoreCount = -1;
 
     const tb = ui.toolbar();
@@ -93,9 +93,17 @@
     sel.addEventListener("change", () => { storeIdx = +sel.value; selected = -1; follow = true; renderAll(); });
     const search = ui.input("Filter actions", (v) => { filter = v.trim().toLowerCase(); renderList(); });
     search.style.flex = "1";
-    const pauseBtn = ui.button("❚❚", () => { const s = store(); if (!s) return; s.paused = !s.paused; pauseBtn.textContent = s.paused ? "▶" : "❚❚"; pauseBtn.classList.toggle("on", s.paused); });
+    const pauseBtn = ui.button("❚❚", () => { const s = store(); if (!s) return; s.paused = !s.paused; renderStores(); });
     pauseBtn.title = "Pause / resume recording";
-    const clearBtn = ui.button("Clear", () => { const s = store(); if (!s) return; s.actions.splice(1); s.current = -1; selected = 0; H.storeVersion++; renderAll(); });
+    const clearBtn = ui.button("Clear", () => {
+      const s = store();
+      const active = s?.actions[s.current < 0 ? s.actions.length - 1 : s.current];
+      if (!active) return;
+      const baseline = { ...active, type: "@@INIT", action: { type: "@@INIT" }, ts: Date.now() };
+      s.actions.splice(0, s.actions.length, baseline);
+      s.current = -1; selected = 0; follow = true; H.storeVersion++;
+      renderAll();
+    });
     const exportBtn = ui.button("⬇ JSON", () => {
       const s = store(); if (!s) return;
       const W = api.page.window;
@@ -113,6 +121,7 @@
 
     const stores = () => (H && H.stores) || [];
     const store = () => stores()[storeIdx] || null;
+    const canControl = s => s.kind !== "connect" || s.listeners.length > 0;
 
     function renderStores() {
       const ss = stores();
@@ -132,6 +141,8 @@
       pauseBtn.classList.toggle("on", Boolean(current?.paused));
       pauseBtn.textContent = current?.paused ? "▶" : "❚❚";
       pauseBtn.setAttribute("aria-pressed", String(Boolean(current?.paused)));
+      pauseBtn.disabled = !current;
+      clearBtn.disabled = exportBtn.disabled = !current?.actions.length;
       sel.value = String(storeIdx);
       sel.style.display = ss.length > 1 ? "" : "none";
     }
@@ -178,8 +189,16 @@
       banner.style.display = cur >= 0 ? "" : "none";
       banner.textContent = "";
       if (cur >= 0) {
-        banner.appendChild(document.createTextNode("Time travel: the app shows the state after action #" + cur + "."));
-        banner.appendChild(ui.button("Back to latest", () => { s.jump(s.actions.length - 1); s.current = -1; renderList(); }));
+        banner.appendChild(document.createTextNode(s.kind === "connect" ? "Requested state #" + cur + "." : "Time travel: showing state #" + cur + "."));
+        const latest = ui.button("Back to latest", () => {
+          try {
+            s.jump(s.actions.length - 1);
+            s.current = -1; selected = s.actions.length - 1; follow = true;
+            renderList(); renderDetail();
+          } catch (error) { api.toast("Could not restore the latest state: " + error.message); }
+        });
+        latest.disabled = !canControl(s);
+        banner.appendChild(latest);
       }
     }
     function renderDetail() {
@@ -188,10 +207,12 @@
       if (selected < 0 || selected >= s.actions.length) selected = s.actions.length - 1;
       const a = s.actions[selected];
       if (!a) { detail.replaceChildren(); return; }
-      if (a === shownAction && view === shownView && detail.children.length ||
+      const control = canControl(s);
+      if (a === shownAction && view === shownView && control === shownControl && detail.children.length ||
           detail.querySelector("input:focus")) return;
       shownAction = a;
       shownView = view;
+      shownControl = control;
       detail.replaceChildren();
       const head = ui.el("div", "mdt-dsec", "#" + selected + "  " + a.type);
       detail.appendChild(head);
@@ -200,7 +221,12 @@
         const b = ui.button(label, () => { view = id; renderDetail(); }); if (view === id) b.classList.add("on"); tabs.appendChild(b);
       });
       if (s.jump) {
-        const j = ui.button("⏮ Jump to this state", () => { try { s.jump(selected); api.toast("App state set to #" + selected); } catch (e) { api.console.error("Jump failed: " + e.message); } renderList(); });
+        const j = ui.button("⏮ Jump to this state", () => {
+          try { s.jump(selected); api.toast(s.kind === "connect" ? "Requested state #" + selected : "App state set to #" + selected); }
+          catch (e) { api.toast("Jump failed: " + e.message); }
+          renderList();
+        });
+        j.disabled = !control || a.state === undefined;
         tabs.appendChild(j);
       }
       detail.appendChild(tabs);
@@ -226,7 +252,7 @@
           detail.appendChild(box);
         }
       }
-      if (s.dispatch) {
+      if (s.dispatch && control) {
         detail.appendChild(ui.el("div", "mdt-dsec", "Dispatch an action"));
         const d = ui.el("div", "st-dispatch");
         const inp = ui.input('{"type": "counter/increment"}', value => { dispatchDraft = value; });
@@ -236,14 +262,14 @@
           let obj;
           try { obj = JSON.parse(inp.value); } catch (e) { api.toast("Invalid JSON"); return; }
           if (!obj || typeof obj.type !== "string") { api.toast("The action needs a \"type\""); return; }
-          try { s.dispatch(api.page.window.JSON.parse(JSON.stringify(obj))); follow = true; api.toast("Dispatched " + obj.type); }
-          catch (e) { api.console.error("Dispatch failed: " + e.message); }
+          try { s.dispatch(api.page.window.JSON.parse(JSON.stringify(obj))); follow = true; api.toast((s.kind === "connect" ? "Sent " : "Dispatched ") + obj.type); }
+          catch (e) { api.toast("Dispatch failed: " + e.message); }
         };
         inp.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
         d.appendChild(inp); d.appendChild(ui.button("Dispatch", go));
         detail.appendChild(d);
         if (s.kind === "connect") detail.appendChild(ui.el("div", "st-note", "Libraries connected through connect() (Zustand, NgRx…) decide whether they accept actions from devtools."));
-      }
+      } else if (s.kind === "connect") detail.appendChild(ui.el("div", "st-note", "The store records actions. It needs a DevTools subscription to receive jump and dispatch requests."));
     }
     function poll() {
       if (!H || !visible || document.hidden) return;
