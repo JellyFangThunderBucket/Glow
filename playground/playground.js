@@ -1,0 +1,17 @@
+(()=>{'use strict';
+const $=id=>document.getElementById(id), status=t=>{$('status').textContent=t}, state={socks:0,requests:0};
+window.lasagnaCouncil={layers:['pasta','classified cheese','existential dread'],secret:'Secret 3: CHEESE-HAS-CLEARANCE',state};
+function addSocks(n){for(let i=0;i<n&&state.socks<80;i++){const s=document.createElement('span');s.className='sock';s.textContent='🧦';s.style.setProperty('--tilt',((Math.random()*80)-40)+'deg');s.dataset.serial='SOCK-'+(++state.socks);$('socks').append(s)}$('count').textContent=state.socks+' socks. None match.'}
+function clear(){ $('socks').replaceChildren();state.socks=0;addSocks(0)}
+$('spawn').onclick=()=>addSocks(7);$('clear').onclick=clear;addSocks(12);
+$('logs').onclick=()=>{console.group('Emergency unicorn briefing');console.log(window.lasagnaCouncil);console.table([{species:'sock',IQ:9001},{species:'lasagna',IQ:-4}]);console.warn('Bubblegum pressure rising');console.info('Everything is fine.');console.groupEnd();status('Console briefing delivered.')};
+$('error').onclick=()=>{status('Intentional exception dispatched. Inspect Console.');throw new Error('LASAGNA_OVERFLOW: too many layers of government')};
+$('network').onclick=async()=>{state.requests++;try{const r=await fetch('./lasagna.json?request='+state.requests,{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);$('response').textContent=JSON.stringify(await r.json(),null,2);status('Classified lasagna received.');const x=new XMLHttpRequest();x.open('GET','./lasagna.json?transport=xhr');x.onload=()=>console.log('XHR cheese report',x.status);x.onerror=()=>console.warn('XHR failed');x.send()}catch(e){status(e.message)}};
+$('missing').onclick=async()=>{try{const r=await fetch('./unicorn-does-not-exist.json',{cache:'no-store'});status('Unicorn HTTP status: '+r.status)}catch(e){status(e.message)}};
+$('storage').onclick=()=>{try{localStorage.setItem('glow-playground-sock','Secret 4: SOCKS-ARE-SENTIENT');sessionStorage.setItem('glow-playground-session','unicorn probation');document.cookie='glow_playground=chewy; SameSite=Lax; path='+location.pathname.replace(/[^/]*$/,'');status('Evidence stored locally.')}catch(e){status('Storage unavailable: '+e.message)}};
+$('work').onclick=()=>{const start=performance.now();performance.mark('sock-work-start');let n=0;while(performance.now()-start<100){n+=Math.sqrt(n%100+1)}performance.mark('sock-work-end');performance.measure('sock deliberation','sock-work-start','sock-work-end');status('Sock deliberation complete: '+Math.round(performance.now()-start)+' ms');console.log('Sock calculation',n)};
+$('submit').onclick=()=>{$('review').textContent='Peer reviewed by three socks: '+($('guess').value||'Absolutely nothing')};
+$('reset').onclick=()=>{clear();addSocks(12);state.requests=0;$('response').textContent='';$('review').textContent='';$('guess').value='';try{localStorage.removeItem('glow-playground-sock');sessionStorage.removeItem('glow-playground-session');document.cookie='glow_playground=; Max-Age=0; path='+location.pathname.replace(/[^/]*$/,'')}catch(e){console.warn(e)}status('Laboratory reset. Existing console and network history remain.')};
+const shadow=$('shadow-lab').attachShadow({mode:'open'});shadow.innerHTML='<style>p{background:#ffb5db;padding:12px;border-radius:8px}</style><p data-secret="Secret 5: UNICORNS-USE-DIALUP">This paragraph lives in a shadow DOM. It pays no rent.</p>';
+console.info('Glow playground loaded. All scientific claims are fabricated.');
+})();
