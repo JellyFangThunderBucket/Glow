@@ -112,7 +112,6 @@ const glowRuntime = {
       case "closeDevTools":
         closed = true;
         stopCapture();
-        showUserscriptLauncher();
         writeSession(sessionKey, null);
         writeSession(preservedLogsKey, null);
         writeSession(preservedNetworkKey, null);

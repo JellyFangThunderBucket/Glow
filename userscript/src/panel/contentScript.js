@@ -1,7 +1,7 @@
 /* Glow panel, adapted from MobiDevTools 4.5.2 (MIT). */
 (function () {
   "use strict";
-  const MDT_VERSION = "4.5.8";
+  const MDT_VERSION = "4.5.9";
   const PANEL_T0 = Date.now();
 
   /* ═══════════════════════════════════════════════════════════
@@ -25,7 +25,7 @@
   installStyle(SHADOW, modules.MDT_STYLES(IS_MOBILE, IS_IOS).replace(/:root\s*\{/g, ":host {"));
   /* Shadow-aware lookups for code that used document.* on our own UI */
   const $q = (sel) => SHADOW.querySelector(sel);
-  const isToolNode = node => ["mobidevtools-host", "mobidevtools-plugin-layer", "glow-page-spacer", "glow-userscript-launcher"].includes(node?.localName);
+  const isToolNode = node => node?.matches?.(glowSurfaceSelector);
   /* Events that happen inside the panel stay inside the panel: without this a
      tap in MobiDevTools reached the page's own click/keyboard handlers
      ("click outside to close" menus, site shortcuts like "/" on GitHub…). */
@@ -254,7 +254,7 @@
   /* 4.2: "–" minimizes to the floating button, "✕" closes DevTools on this page
      (nothing left on the page; reopen from the toolbar icon). */
   const minBtn = el("button"); minBtn.id = "mdt-minbtn"; minBtn.textContent = "\u2013";
-  minBtn.title = "Minimize (keep the floating button)";
+  minBtn.title = "Minimize (hold the page to reopen)";
   const menuBtn = el("button"); menuBtn.id = "mdt-menubtn"; menuBtn.textContent = "\u22ee";
   menuBtn.title = "Panels: show, hide, reorder (Ctrl+[ / Ctrl+] to switch)";
   menuBtn.setAttribute("aria-haspopup", "dialog"); menuBtn.setAttribute("aria-expanded", "false");
@@ -272,7 +272,7 @@
   tbActions.appendChild(maxBtn);
   updateMaximizeControl();
   const closeBtn = el("button"); closeBtn.id = "mdt-closebtn"; closeBtn.textContent = "✕";
-  closeBtn.title = "Close DevTools on this page (reopen from the toolbar icon)";
+  closeBtn.title = "Close DevTools on this page";
   closeBtn.addEventListener("click", function () { closeDevTools(); }); tbActions.appendChild(closeBtn);
 
   function updateMaximizeControl() {
@@ -849,7 +849,7 @@ domSide.appendChild(listenersBody);
   };
   const _evLog = function (ev) {
     const t = ev.target;
-    if (closed || isToolNode(t) || t?.closest?.("mobidevtools-host,mobidevtools-plugin-layer,glow-userscript-launcher,glow-page-spacer")) return;
+    if (closed || t?.closest?.(glowSurfaceSelector)) return;
     const lbl = t && t.nodeType === 1 ? "<" + t.localName + (t.id ? "#" + t.id : "") + ">" : t === document ? "document" : "window";
     addLog({ type: "log", msg: "⏸ Event logpoint: " + ev.type + " on " + lbl, args: undefined });
   };
@@ -1238,12 +1238,6 @@ domSide.appendChild(listenersBody);
   const pcH = el("div","mdt-pick-cross-h"); pickCursor.appendChild(pcH);
   const pcV = el("div","mdt-pick-cross-v"); pickCursor.appendChild(pcV);
 
-  /* float button */
-  const fab = el("button"); fab.id="mdt-fab"; fab.title="Open Glow"; fab.setAttribute("aria-label", fab.title);
-  // Code-brackets icon from icons-data.js
-  fab.appendChild(svg((modules.MDT_ICONS && modules.MDT_ICONS.FAB) || ["M16 18l6-6-6-6","M8 6l-6 6 6 6"]));
-  fab.addEventListener("click",togglePanel);
-  SHADOW.appendChild(fab);
   SHADOW.appendChild(root);
   attachHost();
 
@@ -1428,7 +1422,6 @@ domSide.appendChild(listenersBody);
     hostWatcher.observe(document.documentElement, { childList: true });
     root.classList.add("open");
     root.inert = false;
-    fab.style.display = "none";
     mdtCloseToast.classList.remove("on");
     syncPanelViewport();
     updateSel();
@@ -1456,7 +1449,6 @@ domSide.appendChild(listenersBody);
     if (focused) focused.blur();
     root.classList.remove("open");
     root.inert = true;
-    fab.style.display = "flex";
     if (wasVisible && pluginState[ST.activeTab]) pluginHook(ST.activeTab, "onHide");
     if (_fraf != null) { cancelAnimationFrame(_fraf); _fraf = null; }
     suspendLayoutOverlays();
@@ -1520,11 +1512,9 @@ domSide.appendChild(listenersBody);
   }
 
 function togglePanel() { visible ? hidePanel() : showPanel(); }
-/* 4.2: close DevTools completely on this page. No floating button, no outline,
-   and it does not reopen on reload. The toolbar icon brings it back. */
+/* Closing stops capture and clears automatic reopening on reload. */
 function closeDevTools(silent) {
   hidePanel();
-  fab.style.display = "none";
   hostWatcher.disconnect();
   clearTimeout(hostRepair);
   hostRepair = 0;
@@ -1532,9 +1522,7 @@ function closeDevTools(silent) {
   updateSel();
   try { glowRuntime.send({ action: "closeDevTools" }); } catch (e) {}
   if (silent) return;
-  mdtCloseToast.textContent = IS_MOBILE
-    ? "Glow closed. Tap </> to reopen it."
-    : "Glow closed. Click </> to reopen it.";
+  mdtCloseToast.textContent = "Hold the page for 1.5 seconds to reopen Glow.";
   mdtCloseToast.classList.add("on");
   clearTimeout(closeDevTools._t);
   closeDevTools._t = setTimeout(function () { mdtCloseToast.classList.remove("on"); }, 4000);
@@ -6778,7 +6766,7 @@ function renderWorkspaceTree(ws, container) {
   }
   function pageSnapshot() {
     const clone = document.documentElement.cloneNode(true);
-    clone.querySelectorAll("mobidevtools-host,mobidevtools-plugin-layer,glow-page-spacer,glow-userscript-launcher")
+    clone.querySelectorAll(glowSurfaceSelector)
       .forEach(node => node.remove());
     const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) + "\n" : "";
     return doctype + clone.outerHTML;
@@ -8285,6 +8273,16 @@ function renderWorkspaceTree(ws, container) {
   /* ═══════════════════════════════════════════════════════════
      EXTENSION MESSAGES
   ═══════════════════════════════════════════════════════════ */
+  function applyMenuIntent({ tab, snippets, inspect, target }) {
+    if (!visible) showPanel();
+    if (inspect) {
+      if (target?.isConnected && target.ownerDocument === document) finishPick(target);
+      else { switchTab("elements"); startInspect(); }
+    } else if (tab) {
+      switchTab(tab);
+      if (snippets) showSnippetsNav();
+    }
+  }
   glowRuntime.listen(function (msg) {
     if (!msg) return;
     switch (msg.action) {
@@ -8292,8 +8290,11 @@ function renderWorkspaceTree(ws, container) {
         togglePanel();
         return Promise.resolve({ ok: true, visible: visible });
       case "setVisibility":
-        if (msg.visible) showPanel(); else { hidePanel(); fab.style.display = "flex"; }
+        if (msg.visible) showPanel(); else hidePanel();
         return Promise.resolve({ ok: true });
+      case "openFromMenu":
+        applyMenuIntent(msg.intent);
+        return;
       case "closeDevTools":
         closeDevTools(true);
         return Promise.resolve({ ok: true });
@@ -8425,7 +8426,11 @@ function renderWorkspaceTree(ws, container) {
       runDetectors();
       const pending = readSession("glow:plugin:pharos:pending", null);
       const last = pending?.url === location.origin + location.pathname && Date.now() - pending.at < 120000 ? "pharos" : SET.lastTab || "console";
-      switchTab(tabEls[last] && tabEls[last].dataset.detecting === "1" ? "console" : last);
+      if (pendingMenuAction) {
+        const intent = pendingMenuAction;
+        pendingMenuAction = null;
+        applyMenuIntent(intent);
+      } else switchTab(tabEls[last] && tabEls[last].dataset.detecting === "1" ? "console" : last);
     }
   }
   boot();

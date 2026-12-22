@@ -67,11 +67,11 @@ async function setup(url = "https://glow.test/normal", storageState) {
     Element.prototype.attachShadow = function (options) {
       const root = attach.call(this, options);
       if (this.localName === "mobidevtools-host") window.glowPanel = root;
-      if (this.localName === "glow-userscript-launcher") window.glowLauncher = root;
+      if (this.localName === "glow-context-menu") window.glowPageMenu = root;
       return root;
     };
   });
-  await page.route(new URL(url).origin + "/**", async route => {
+  await page.context().route(new URL(url).origin + "/**", async route => {
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (path === "/Glow.user.js") return route.fulfill({ body: glow, contentType: "text/javascript" });
@@ -133,12 +133,19 @@ function ui(page) {
   return { q, click, clickText, waitText, tab, edit, key, run, pending };
 }
 
+async function openPageMenu(page) {
+  await page.keyboard.press("Alt+Shift+g");
+  await page.waitForFunction(() => document.querySelector("glow-context-menu"));
+}
+
+async function choosePageAction(page, action) {
+  await page.evaluate(action => glowPageMenu.querySelector('[data-action="' + action + '"]').focus(), action);
+  await page.keyboard.press("Enter");
+}
+
 async function launch(page) {
-  const position = await page.evaluate(() => {
-    const r = glowLauncher.querySelector("button").getBoundingClientRect();
-    return [r.x + r.width / 2, r.y + r.height / 2];
-  });
-  await page.touchscreen.tap(...position);
+  await openPageMenu(page);
+  await choosePageAction(page, "open");
   await page.waitForFunction(() => window.glowPanel?.querySelector("#mdt-root.open"));
 }
 
@@ -169,13 +176,14 @@ try {
   const { page, errors } = await setup();
   const u = ui(page);
 
-  await scenario("Launcher, all 13 panels, minimization, close, and restored native APIs", async () => {
+  await scenario("Hold-menu launcher, all 13 panels, minimization, close, and restored native APIs", async () => {
     assert.equal(await page.locator("mobidevtools-host").count(), 0);
     await launch(page);
     const names = await page.evaluate(() => [...glowPanel.querySelectorAll(".mdt-tab")].map(tab => tab.dataset.tab).sort());
     assert.deepEqual(names, ["elements", "console", "sources", "network", "perf", "storage", "ua", "guide", "pharos", "react", "vue", "angular", "state"].sort());
     await u.click("#mdt-minbtn");
-    await tapControl(page, "#mdt-fab");
+    assert.equal(await u.q("#mdt-fab"), null);
+    await launch(page);
     await u.pending("#mdt-root.open");
     await u.click("#mdt-closebtn");
     assert.equal(await page.evaluate(() =>
@@ -184,6 +192,136 @@ try {
       EventTarget.prototype.addEventListener === originals.listen && history.pushState === originals.push), true);
     await launch(page);
     await u.pending("#mdt-root.open");
+  });
+
+  await scenario("A 1.5-second hold opens the icon menu and Inspect reveals the held element", async () => {
+    const { page: held, errors: holdErrors } = await setup();
+    const controls = ui(held);
+    try {
+      const point = await held.locator("#target").boundingBox();
+      const x = point.x + point.width / 2, y = point.y + point.height / 2;
+      await held.touchscreen.tap(x, y);
+      assert.equal(await held.evaluate(() => window.nativeClicks), 1);
+      assert.equal(await held.locator("glow-context-menu").count(), 0);
+      const input = engine === "chromium" ? await held.context().newCDPSession(held) : null;
+      async function down() {
+        if (input) await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+        else { await held.mouse.move(x, y); await held.mouse.down(); }
+      }
+      async function up() {
+        if (input) await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        else await held.mouse.up();
+      }
+      await down();
+      if (input) await input.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + 45 }] });
+      else await held.mouse.move(x + 30, y + 30);
+      await held.waitForTimeout(1550);
+      assert.equal(await held.locator("glow-context-menu").count(), 0);
+      await up();
+      const before = await held.evaluate(() => window.nativeClicks);
+      await down();
+      await held.waitForTimeout(1100);
+      assert.equal(await held.locator("glow-context-menu").count(), 0);
+      await held.waitForFunction(() => document.querySelector("glow-context-menu"));
+      assert.equal(await held.locator("mobidevtools-host").count(), 0);
+      await up();
+      assert.equal(await held.evaluate(() => window.nativeClicks), before);
+      assert.equal(await held.locator("#target").getAttribute("style"), null);
+      const menu = await held.evaluate(() => {
+        const card = glowPageMenu.querySelector(".card");
+        const actions = [...card.querySelectorAll("[data-action]")];
+        const footer = card.querySelector(".footer .row");
+        return {
+          labeled: actions.every(item => item.querySelector("svg") && (item.textContent.trim() || item.ariaLabel)),
+          last: actions.at(-1).textContent.trim(), footer: footer.dataset.action,
+          description: card.querySelector(".target").textContent,
+        };
+      });
+      assert.deepEqual(menu, { labeled: true, last: "Inspect", footer: "inspect", description: "button#target" });
+      const inspect = await held.evaluate(() => {
+        const r = glowPageMenu.querySelector('[data-action="inspect"]').getBoundingClientRect();
+        return [r.x + r.width / 2, r.y + r.height / 2];
+      });
+      await held.touchscreen.tap(...inspect);
+      await controls.waitText(".mdt-drow2.sel", "target");
+      assert.equal(await held.locator("glow-context-menu").count(), 0);
+      if (input) {
+        await controls.click("#mdt-closebtn");
+        await held.evaluate(() => {
+          const link = document.createElement("a");
+          link.id = "held-link";
+          link.href = "/linked-page";
+          link.setAttribute("style", "color: green");
+          const text = document.createElement("span");
+          text.textContent = "Hold this link";
+          link.append(text);
+          document.body.prepend(link);
+          window.scrollTo(0, 0);
+        });
+        const link = await held.locator("#held-link span").boundingBox();
+        await input.send("Input.dispatchTouchEvent", { type: "touchStart",
+          touchPoints: [{ x: link.x + link.width / 2, y: link.y + link.height / 2 }] });
+        await held.waitForFunction(() => document.querySelector("glow-context-menu"));
+        await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        assert.equal(await held.locator("#held-link").getAttribute("style"), "color: green");
+        assert.deepEqual(await held.evaluate(() => {
+          const action = glowPageMenu.querySelector('[data-action="new-tab"]');
+          return [action.textContent.trim(), action.href];
+        }), ["Open link in new tab", "https://glow.test/linked-page"]);
+        await choosePageAction(held, "dismiss");
+      }
+      assert.deepEqual(holdErrors, []);
+    } finally { await held.close(); }
+  });
+
+  await scenario("Page menu actions open tabs, reload, dismiss, copy and fit a short landscape viewport", async () => {
+    const { page: actionPage, errors: actionErrors } = await setup();
+    const controls = ui(actionPage);
+    try {
+      await actionPage.setViewportSize({ width: 780, height: 340 });
+      await openPageMenu(actionPage);
+      assert.equal(await actionPage.evaluate(() => {
+        const root = glowPageMenu.querySelector(".card");
+        const body = root.querySelector(".list");
+        const footer = root.querySelector(".footer");
+        return body.scrollHeight > body.clientHeight && footer.getBoundingClientRect().bottom <= innerHeight - 7;
+      }), true);
+      await actionPage.keyboard.press("Escape");
+      assert.equal(await actionPage.locator("glow-context-menu").count(), 0);
+
+      if (engine === "chromium") {
+        await actionPage.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+        await openPageMenu(actionPage);
+        await choosePageAction(actionPage, "copy");
+        await actionPage.waitForFunction(() => glowPageMenu.querySelector(".feedback").textContent === "Page address copied");
+        assert.equal(await actionPage.evaluate(() => navigator.clipboard.readText()), actionPage.url());
+        await choosePageAction(actionPage, "dismiss");
+      }
+      await openPageMenu(actionPage);
+      const popupEvent = actionPage.waitForEvent("popup");
+      await choosePageAction(actionPage, "new-tab");
+      const popup = await popupEvent;
+      await popup.waitForURL(actionPage.url());
+      await popup.close();
+      await actionPage.waitForFunction(() => !document.querySelector("glow-context-menu"));
+
+      await openPageMenu(actionPage);
+      const refreshed = actionPage.waitForEvent("framenavigated", { predicate: frame => frame === actionPage.mainFrame() });
+      await choosePageAction(actionPage, "reload");
+      await refreshed;
+      await actionPage.waitForLoadState();
+      assert.equal(await actionPage.locator("glow-context-menu").count(), 0);
+      for (const tab of ["console", "sources", "network", "storage", "perf", "ua", "snippets", "pharos"]) {
+        await openPageMenu(actionPage);
+        await choosePageAction(actionPage, tab);
+        const panel = tab === "snippets" ? "sources" : tab;
+        await actionPage.waitForFunction(panel => window.glowPanel?.querySelector('.mdt-tab[data-tab="' + panel + '"].on'), panel);
+        if (tab === "snippets") await controls.waitText("#mdt-snippets-nav", "No snippets yet");
+        await controls.click("#mdt-minbtn");
+        assert.equal(await controls.q("#mdt-fab"), null);
+      }
+      assert.deepEqual(actionErrors, []);
+    } finally { await actionPage.close(); }
   });
 
   await scenario("Panel menu toggling, restore defaults, portrait/landscape sizing, and double-tap resize", async () => {
@@ -226,10 +364,7 @@ try {
       select.value = value;
       select.dispatchEvent(new Event("change", { bubbles: true }));
     }, { picker, value });
-    const reopenColor = selector => themedPage.evaluate(selector => {
-      const node = selector ? glowPanel.querySelector(selector) : glowLauncher.querySelector("button");
-      return getComputedStyle(node).backgroundColor;
-    }, selector);
+    const menuColor = () => themedPage.evaluate(() => getComputedStyle(glowPageMenu.querySelector(".card")).backgroundColor);
     try {
       const initialPageColors = await pageColors();
       await launch(themedPage);
@@ -257,12 +392,14 @@ try {
       await choose("light");
       await controls.click("#mdt-tmback");
       await controls.click("#mdt-minbtn");
-      assert.equal(await reopenColor("#mdt-fab"), "rgb(255, 255, 255)");
-      await tapControl(themedPage, "#mdt-fab");
+      await openPageMenu(themedPage);
+      assert.equal(await menuColor(), "rgb(255, 255, 255)");
+      await choosePageAction(themedPage, "open");
       await controls.click("#mdt-closebtn");
       await themedPage.reload();
-      assert.equal(await reopenColor(null), "rgb(255, 255, 255)");
-      await launch(themedPage);
+      await openPageMenu(themedPage);
+      assert.equal(await menuColor(), "rgb(255, 255, 255)");
+      await choosePageAction(themedPage, "open");
       await tapControl(themedPage, "#mdt-menubtn");
       assert.equal(await themedPage.evaluate(picker => glowPanel.querySelector(picker).value, picker), "light");
       assert.deepEqual(themeErrors, []);
@@ -296,7 +433,7 @@ try {
       await maxPage.setViewportSize({ width: 956, height: 440 });
       await maxLayout();
       await tapControl(maxPage, "#mdt-minbtn");
-      await tapControl(maxPage, "#mdt-fab");
+      await launch(maxPage);
       await maxLayout();
       await maxPage.reload();
       await maxLayout();

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Glow
 // @namespace    Glow
-// @version      4.5.8
+// @version      4.5.9
 // @description  Glow developer tools for Safari
 // @match        http://*/*
 // @match        https://*/*
@@ -155,7 +155,6 @@ const glowRuntime = {
       case "closeDevTools":
         closed = true;
         stopCapture();
-        showUserscriptLauncher();
         writeSession(sessionKey, null);
         writeSession(preservedLogsKey, null);
         writeSession(preservedNetworkKey, null);
@@ -703,8 +702,7 @@ function createVitals() {
 
   function ownUI(node) {
     if (!node) return false;
-    const tags = "mobidevtools-host,mobidevtools-plugin-layer,glow-page-spacer,glow-userscript-launcher";
-    return Boolean(node.closest?.(tags) || node.getRootNode?.().host?.closest?.(tags));
+    return Boolean(node.closest?.(glowSurfaceSelector) || node.getRootNode?.().host?.closest?.(glowSurfaceSelector));
   }
 
   function collect(type, list) {
@@ -862,40 +860,357 @@ function glowThemeCSS() {
   }).join("\n");
 }
 
-function showUserscriptLauncher() {
-  if (document.querySelector("glow-userscript-launcher")) return;
-  const host = document.createElement("glow-userscript-launcher");
+/**
+ * MobiDevTools v3 — Icon paths
+ *
+ * Pure data: SVG path strings for the tab bar and the floating action button.
+ * Encoding convention recognised by the svg() helper in contentScript.js:
+ *
+ *   "C<cx>,<cy>,<r>"            → <circle>
+ *   "R<x>,<y>,<w>,<h>[,<rx>]"   → <rect>
+ *   otherwise                   → <path d="…">
+ *
+ * Public API (assigned to modules.MDT_ICONS):
+ *   TABS — array of { id, label, icon[] } describing each top-bar tab
+ *   FAB  — array of path strings for the floating action button (re-open)
+ */
+"use strict";
+
+(function () {
+  if (modules.MDT_ICONS) return;
+
+  modules.MDT_ICONS = {
+    TABS: [
+      { id: "elements",  label: "Elements",    icon: ["M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 0-2-2z", "M9 22V12h6v10"] },
+      { id: "console",   label: "Console",     icon: ["M4 17L10 11 4 5", "M12 19H20"] },
+      { id: "sources",   label: "Sources",     icon: ["M14 2H6a2 2 0 0 0-2 2v16c0 1.1.9 2 2 2h12a2 2 0 0 0 2-2V8l-6-6z", "M14 3v5h5"] },
+      { id: "network",   label: "Network",     icon: ["M5 12.55a11 11 0 0 1 14.08 0", "M1.42 9a16 16 0 0 1 21.16 0", "M8.53 16.11a6 6 0 0 1 6.95 0", "C12,21,1"] },
+      { id: "perf",      label: "Performance", icon: ["M12 20V10", "M18 20V4", "M6 20v-4"] },
+      { id: "storage",   label: "Application", icon: ["R2,2,20,8,2", "R2,14,20,8,2", "M6 6h.01M6 18h.01"] },
+      { id: "ua",        label: "Device",      icon: ["R5,2,14,20,2", "M12 18h.01"] },
+      { id: "guide",     label: "Guide",       icon: ["C12,12,10", "M12 16v-4", "M12 8h.01"] }
+    ],
+    /* Code-brackets icon (replaces the legacy shield from < 3.6) */
+    FAB: ["M16 18l6-6-6-6", "M8 6l-6 6 6 6"]
+  };
+})();
+
+const glowSurfaceSelector = "mobidevtools-host,mobidevtools-plugin-layer,glow-page-spacer,glow-context-menu";
+
+function holdCalloutOff(target) {
+  const originalStyle = target.getAttribute("style");
+  const styles = ["-webkit-touch-callout", "user-select"].map(property => [
+    property, target.style.getPropertyValue(property), target.style.getPropertyPriority(property),
+  ]);
+  for (const [property] of styles) target.style.setProperty(property, "none", "important");
+  const temporaryStyle = target.getAttribute("style");
+  return () => {
+    if (target.getAttribute("style") === temporaryStyle) {
+      if (originalStyle === null) target.removeAttribute("style");
+      else target.setAttribute("style", originalStyle);
+      return;
+    }
+    // Keep unrelated inline changes made by the page during the hold.
+    for (const [property, value, priority] of styles) {
+      if (target.style.getPropertyValue(property) !== "none" || target.style.getPropertyPriority(property) !== "important") continue;
+      if (value) target.style.setProperty(property, value, priority);
+      else target.style.removeProperty(property);
+    }
+    if (originalStyle === null && !target.style.length) target.removeAttribute("style");
+  };
+}
+
+function installPageHold() {
+  const holdMs = 1500;
+  const options = { capture: true, passive: true };
+  let hold;
+  let swallowClickUntil = 0;
+  let swallowTouchEnd = false;
+
+  function stop() {
+    if (!hold) return;
+    clearTimeout(hold.timer);
+    hold.restore?.();
+    if (hold.opened) swallowClickUntil = performance.now() + 850;
+    hold = null;
+  }
+
+  window.addEventListener("pointerdown", event => {
+    if (!event.isTrusted) return;
+    if (!event.isPrimary) { stop(); return; }
+    stop();
+    swallowClickUntil = 0;
+    swallowTouchEnd = false;
+    if (event.button !== 0 || pageMenu) return;
+    const path = event.composedPath();
+    if (path.some(node => node.matches?.(glowSurfaceSelector + ",input,textarea,select") || node.isContentEditable)) return;
+    if (window.getSelection()?.isCollapsed === false) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const current = hold = {
+      id: event.pointerId, x: event.clientX, y: event.clientY, touch: event.pointerType === "touch",
+    };
+    if (current.touch && target.style) {
+      // Link previews can use the anchor's style even when a child was hit.
+      const link = target.closest("a[href]");
+      const targets = link?.style && link !== target ? [target, link] : [target];
+      const restore = targets.map(holdCalloutOff);
+      current.restore = () => restore.forEach(reset => reset());
+    }
+    current.timer = setTimeout(() => {
+      if (hold !== current || !target.isConnected || document.hidden) { stop(); return; }
+      showPageMenu(target, current.x, current.y);
+      current.opened = Boolean(pageMenu);
+      swallowTouchEnd = current.touch && current.opened;
+    }, holdMs);
+  }, options);
+  window.addEventListener("pointermove", event => {
+    if (hold?.id === event.pointerId && !hold.opened &&
+        Math.hypot(event.clientX - hold.x, event.clientY - hold.y) > 10) stop();
+  }, options);
+  for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    window.addEventListener(name, event => { if (event.pointerId === hold?.id) stop(); }, options);
+  }
+  window.addEventListener("touchend", event => {
+    if (!event.isTrusted || !swallowTouchEnd) return;
+    swallowTouchEnd = false;
+    if (event.cancelable) event.preventDefault();
+    event.stopImmediatePropagation();
+  }, { capture: true, passive: false });
+  window.addEventListener("touchcancel", () => { swallowTouchEnd = false; }, options);
+  window.addEventListener("scroll", () => { if (!hold?.opened) stop(); }, options);
+  window.visualViewport?.addEventListener("resize", stop, { passive: true });
+  window.addEventListener("blur", stop);
+  window.addEventListener("pagehide", () => { stop(); pageMenu?.(); });
+  window.addEventListener("contextmenu", event => {
+    if (!hold?.touch && !(event.pointerType === "touch" && performance.now() < swallowClickUntil)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+  window.addEventListener("click", event => {
+    if (!event.isTrusted || !event.detail || performance.now() >= swallowClickUntil) return;
+    swallowClickUntil = 0;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+  window.addEventListener("keydown", event => {
+    if (event.isTrusted && pageMenu && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      pageMenu();
+      return;
+    }
+    if (!event.isTrusted || event.repeat || !event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey ||
+        event.code !== "KeyG" || event.composedPath().some(node => node.matches?.("input,textarea,select") || node.isContentEditable)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (pageMenu) pageMenu();
+    else showPageMenu(document.body || document.documentElement);
+  }, true);
+}
+
+let pageMenu;
+
+function showPageMenu(target, x, y) {
+  if (!document.documentElement || pageMenu) return;
+  const host = document.createElement("glow-context-menu");
   host.dataset.glowTheme = glowTheme;
   host.style.setProperty("all", "initial", "important");
   host.style.setProperty("display", "contents", "important");
   const shadow = host.attachShadow({ mode: "closed" });
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = "</>";
-  button.setAttribute("aria-label", "Open Glow developer tools");
+  const scope = new AbortController();
+  const signal = scope.signal;
+  const previousFocus = document.activeElement;
+
   installStyle(shadow, `
+    :host { --bg:#1e1e1e; --bg1:#252526; --bg2:#2d2d2d; --bg3:#333; --acc:#569cd6;
+      --wht:#e1e1e1; --dim:#a1a1a1; --bdr:#ffffff21; }
     ${glowThemeCSS()}
-    button {
-      position:fixed; z-index:2147483647;
-      right:calc(14px + env(safe-area-inset-right, 0px));
-      bottom:calc(14px + env(safe-area-inset-bottom, 0px));
-      width:46px; height:46px; border-radius:50%; border:1px solid var(--acc, #569cd6);
-      background:var(--bg, #1e1e1e); color:var(--info, #9cdcfe); font:600 13px ui-monospace, monospace;
-      box-shadow:0 3px 12px #0006; cursor:pointer; touch-action:manipulation;
-      -webkit-tap-highlight-color:transparent;
-    }
-    button:active { background:var(--glow-selected, #263a4c); color:var(--glow-strong, #fff); }
-    button:focus-visible { outline:2px solid var(--info, #9cdcfe); outline-offset:3px; }
+    * { box-sizing:border-box; }
+    .frame { position:fixed; z-index:2147483647; isolation:isolate;
+      padding:max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+        max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
+    .dismiss { position:absolute; inset:0; background:#0002; touch-action:none; }
+    .card { position:absolute; display:flex; flex-direction:column; width:292px; margin:0;
+      overflow:hidden; overscroll-behavior:contain; color:var(--wht); background:var(--bg);
+      border:1px solid var(--bdr); border-top:2px solid var(--acc); border-radius:12px;
+      box-shadow:0 12px 44px #0005, 0 2px 8px #0004; color-scheme:var(--glow-scheme, dark);
+      font:500 14px/1.3 system-ui,sans-serif; -webkit-text-size-adjust:100%; }
+    .head { display:flex; align-items:center; justify-content:space-between; gap:6px;
+      padding:2px 4px 2px 12px; flex:none; background:var(--bg1); border-bottom:1px solid var(--bdr); }
+    .context { min-width:0; overflow:hidden; }
+    .title { display:block; font-weight:700; }
+    .target { display:block; color:var(--dim); font:11px/1.3 ui-monospace,monospace;
+      overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .quick { display:flex; }
+    button, a { appearance:none; -webkit-appearance:none; color:inherit; background:transparent; border:0;
+      font:inherit; text-decoration:none; cursor:pointer; touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
+    .quick button { min-height:44px; width:40px; padding:0; display:grid; place-items:center; border-radius:6px; }
+    svg { width:17px; height:17px; flex:none; color:var(--acc); }
+    button:focus-visible, a:focus-visible { outline:2px solid var(--acc); outline-offset:-2px; }
+    @media (hover:hover) { button:hover, a:hover { background:var(--bg3); } }
+    button:active, a:active { background:var(--bg3); }
+    .list { min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:4px; }
+    .row { display:flex; width:100%; min-height:44px; align-items:center; gap:11px; padding:5px 9px;
+      border-radius:6px; text-align:left; }
+    .sep { height:1px; margin:4px 5px; background:var(--bdr); }
+    .footer { flex:none; padding:3px 4px; border-top:1px solid var(--bdr); background:var(--bg1); }
+    .footer .row { color:var(--acc); font-weight:700; }
+    .feedback { flex:none; margin:0; padding:5px 12px; color:var(--wht); font-size:11px; }
+    .feedback:empty { display:none; }
   `);
-  button.addEventListener("click", event => {
-    event.stopPropagation();
-    if (!event.isTrusted || button.disabled) return;
-    button.disabled = true;
-    if (window[activationKey]() !== false) host.remove();
-    else button.disabled = false;
+  function part(tag, className, text) {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text) element.textContent = text;
+    return element;
+  }
+  function icon(paths) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.7");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    for (const data of paths) {
+      const node = document.createElementNS(ns, data.startsWith("C") ? "circle" : data.startsWith("R") ? "rect" : "path");
+      if (data.startsWith("C")) {
+        const [cx, cy, r] = data.slice(1).split(",");
+        node.setAttribute("cx", cx); node.setAttribute("cy", cy); node.setAttribute("r", r);
+      } else if (data.startsWith("R")) {
+        const [x, y, width, height, rx] = data.slice(1).split(",");
+        node.setAttribute("x", x); node.setAttribute("y", y);
+        node.setAttribute("width", width); node.setAttribute("height", height);
+        if (rx) node.setAttribute("rx", rx);
+      } else node.setAttribute("d", data);
+      svg.append(node);
+    }
+    return svg;
+  }
+  const frame = part("div", "frame");
+  const backdrop = part("div", "dismiss");
+  const card = part("div", "card");
+  card.setAttribute("role", "dialog");
+  card.setAttribute("aria-modal", "true");
+  card.setAttribute("aria-label", "Glow page actions");
+  frame.append(backdrop, card);
+  const head = part("div", "head");
+  const context = part("div", "context");
+  const description = target?.localName + (target?.id ? "#" + target.id : "");
+  context.append(part("span", "title", "Glow"), part("span", "target", description));
+  const quick = part("div", "quick");
+  head.append(context, quick);
+  const feedback = part("p", "feedback");
+  feedback.setAttribute("role", "status");
+  const list = part("div", "list");
+  const footer = part("div", "footer");
+  card.append(head, feedback, list, footer);
+
+  function close(restoreFocus = true) {
+    scope.abort();
+    host.remove();
+    if (pageMenu === close) pageMenu = null;
+    if (restoreFocus && previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+  }
+  function addAction(parent, label, paths, action, id, iconOnly = false) {
+    const button = part("button", iconOnly ? "" : "row");
+    button.type = "button";
+    button.dataset.action = id;
+    button.append(icon(paths));
+    if (iconOnly) {
+      button.title = label;
+      button.setAttribute("aria-label", label);
+    } else button.append(document.createTextNode(label));
+    button.addEventListener("click", event => { if (event.isTrusted) action(); });
+    parent.append(button);
+    return button;
+  }
+
+  if (typeof navigator.clipboard?.writeText === "function") {
+    addAction(quick, "Copy page address", ["M8 8h12v12H8z", "M16 4H4v12"], async () => {
+      try { await navigator.clipboard.writeText(location.href); feedback.textContent = "Page address copied"; }
+      catch { feedback.textContent = "Safari blocked clipboard access"; }
+      place();
+    }, "copy", true);
+  }
+  addAction(quick, "Reload page", ["M20 7v5h-5", "M20 12a8 8 0 1 0-2 5"], () => {
+    close(false);
+    location.reload();
+  }, "reload", true);
+  addAction(quick, "Dismiss menu", ["M6 6l12 12M18 6L6 18"], close, "dismiss", true);
+  addAction(list, "Open Glow", modules.MDT_ICONS.FAB, () => { close(false); openGlowFromMenu({}); }, "open");
+
+  let address = new URL(location.href), linkLabel = "Open page in new tab";
+  const anchor = target?.closest("a[href]");
+  if (anchor && /^https?:$/.test(anchor.protocol)) { address = new URL(anchor.href); linkLabel = "Open link in new tab"; }
+  const newTab = part("a", "row");
+  newTab.dataset.action = "new-tab";
+  newTab.href = address.href;
+  newTab.target = "_blank";
+  newTab.rel = "noopener noreferrer";
+  newTab.append(icon(["M13 4h7v7m0-7-9 9", "M10 5H5v14h14v-5"]), document.createTextNode(linkLabel));
+  newTab.addEventListener("click", event => {
+    if (!event.isTrusted) { event.preventDefault(); return; }
+    setTimeout(close, 0);
   });
-  shadow.append(button);
+  list.append(newTab, part("div", "sep"));
+
+  for (const tab of modules.MDT_ICONS.TABS.filter(tab => !["elements", "guide"].includes(tab.id))) {
+    addAction(list, tab.label, tab.icon, () => { close(false); openGlowFromMenu({ tab: tab.id }); }, tab.id);
+  }
+  addAction(list, "Snippets", ["M5 4h14v16H5z", "M8 9h8m-8 4h6m-6 4h4"], () => {
+    close(false); openGlowFromMenu({ tab: "sources", snippets: true });
+  }, "snippets");
+  addAction(list, "Pharos", ["M4 19h16M7 16V8m5 8V4m5 12v-5"], () => {
+    close(false); openGlowFromMenu({ tab: "pharos" });
+  }, "pharos");
+  addAction(footer, "Inspect", ["M5 4l6 16 2-7 7-2z", "M16 3h5v5"], () => {
+    close(false); openGlowFromMenu({ inspect: true, target });
+  }, "inspect");
+
+  function place() {
+    const view = window.visualViewport;
+    const left = view?.offsetLeft || 0, top = view?.offsetTop || 0;
+    const width = view?.width || innerWidth, height = view?.height || innerHeight;
+    Object.assign(frame.style, { left: left + "px", top: top + "px", width: width + "px", height: height + "px" });
+    const padding = getComputedStyle(frame);
+    const minX = parseFloat(padding.paddingLeft), minY = parseFloat(padding.paddingTop);
+    const right = width - parseFloat(padding.paddingRight);
+    const bottom = height - parseFloat(padding.paddingBottom);
+    card.style.maxWidth = Math.max(0, right - minX) + "px";
+    card.style.maxHeight = Math.max(0, bottom - minY) + "px";
+    const rect = card.getBoundingClientRect();
+    const menuX = x == null ? (width - rect.width) / 2 : x - left + 10;
+    const menuY = y == null ? (height - rect.height) / 2 : y - top + 14;
+    card.style.left = Math.max(minX, Math.min(menuX, right - rect.width)) + "px";
+    card.style.top = Math.max(minY, Math.min(menuY, bottom - rect.height)) + "px";
+  }
+  backdrop.addEventListener("click", () => close());
+  for (const type of ["click", "pointerdown", "pointerup", "contextmenu", "keydown", "keyup"]) {
+    shadow.addEventListener(type, event => event.stopPropagation());
+  }
+  card.addEventListener("keydown", event => {
+    if (!["Tab", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    const choices = [...card.querySelectorAll("button, a[href]")];
+    const current = choices.indexOf(shadow.activeElement);
+    const direction = event.shiftKey || event.key === "ArrowUp" ? -1 : 1;
+    const index = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1 :
+      (current + direction + choices.length) % choices.length;
+    event.preventDefault();
+    choices[index].focus();
+  });
+  window.addEventListener("resize", place, { passive: true, signal });
+  window.visualViewport?.addEventListener("resize", place, { passive: true, signal });
+  window.visualViewport?.addEventListener("scroll", place, { passive: true, signal });
+  pageMenu = close;
+  shadow.append(frame);
   document.documentElement.append(host);
+  place();
+  // Touch users can take their finger off before choosing without triggering an action.
+  if (x == null) list.querySelector("button").focus({ preventScroll: true });
 }
 
 function installPageHooks() {
@@ -1098,12 +1413,8 @@ function installPageHooks() {
 
   function trackable(target) {
     if (mountingPanel) return false;
-    const tag = target?.localName;
-    if (tag === "mobidevtools-host" || tag === "glow-userscript-launcher") return false;
-    if (target instanceof Node) {
-      const host = target.getRootNode().host?.localName;
-      if (host === "mobidevtools-host" || host === "glow-userscript-launcher") return false;
-    }
+    if (target?.closest?.(glowSurfaceSelector)) return false;
+    if (target instanceof Node && target.getRootNode().host?.matches(glowSurfaceSelector)) return false;
     return true;
   }
 
@@ -2715,18 +3026,6 @@ function mountPanel() {
   .mdt-ualbl { font-size:10px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); font-family:var(--ui); }
   .mdt-uaval { font-size:12px; color:var(--wht); word-break:break-word; margin-top:1px; }
 
-  /* ══════ FLOAT BUTTON ══════ */
-  #mdt-fab {
-    position:fixed; z-index:2147483647; bottom:${IS_IOS ? "calc(14px + env(safe-area-inset-bottom, 0px))" : "14px"}; right:calc(14px + env(safe-area-inset-right, 0px));
-    width:${IS_MOBILE ? "46px" : "38px"}; height:${IS_MOBILE ? "46px" : "38px"}; border-radius:50%; border:none; cursor:pointer;
-    background:var(--bg); border:1px solid rgba(var(--glow-accent-rgb, 86,156,214),.4);
-    color:var(--acc); display:none; align-items:center; justify-content:center;
-    box-shadow:0 2px 12px rgba(0,0,0,.7); touch-action:manipulation;
-    transition:background .2s, transform .15s; -webkit-tap-highlight-color:transparent;
-  }
-  #mdt-fab:hover { background:var(--bg1); transform:scale(1.08); }
-  #mdt-fab svg { width:${IS_MOBILE ? "22px" : "18px"}; height:${IS_MOBILE ? "22px" : "18px"}; }
-
   /* ══════ INSPECT ══════ */
   #mdt-iov { position:fixed; inset:0; z-index:2147483643; display:none; cursor:crosshair; }
   #mdt-iov.on { display:block; }
@@ -2765,7 +3064,7 @@ function mountPanel() {
   /* Honour prefers-reduced-motion: no animations when the user
      has "reduce motion" enabled in the system. */
   @media (prefers-reduced-motion: reduce) {
-    #mdt-root, #mdt-root *, #mdt-fab, #mdt-closetoast {
+    #mdt-root, #mdt-root *, #mdt-closetoast {
       animation-duration:0.01ms !important;
       transition-duration:0s !important;
       scroll-behavior:auto !important;
@@ -2983,41 +3282,6 @@ function mountPanel() {
     }
   ` : ""}
   `;
-  };
-})();
-
-/**
- * MobiDevTools v3 — Icon paths
- *
- * Pure data: SVG path strings for the tab bar and the floating action button.
- * Encoding convention recognised by the svg() helper in contentScript.js:
- *
- *   "C<cx>,<cy>,<r>"            → <circle>
- *   "R<x>,<y>,<w>,<h>[,<rx>]"   → <rect>
- *   otherwise                   → <path d="…">
- *
- * Public API (assigned to modules.MDT_ICONS):
- *   TABS — array of { id, label, icon[] } describing each top-bar tab
- *   FAB  — array of path strings for the floating action button (re-open)
- */
-"use strict";
-
-(function () {
-  if (modules.MDT_ICONS) return;
-
-  modules.MDT_ICONS = {
-    TABS: [
-      { id: "elements",  label: "Elements",    icon: ["M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 0-2-2z", "M9 22V12h6v10"] },
-      { id: "console",   label: "Console",     icon: ["M4 17L10 11 4 5", "M12 19H20"] },
-      { id: "sources",   label: "Sources",     icon: ["M14 2H6a2 2 0 0 0-2 2v16c0 1.1.9 2 2 2h12a2 2 0 0 0 2-2V8l-6-6z", "M14 3v5h5"] },
-      { id: "network",   label: "Network",     icon: ["M5 12.55a11 11 0 0 1 14.08 0", "M1.42 9a16 16 0 0 1 21.16 0", "M8.53 16.11a6 6 0 0 1 6.95 0", "C12,21,1"] },
-      { id: "perf",      label: "Performance", icon: ["M12 20V10", "M18 20V4", "M6 20v-4"] },
-      { id: "storage",   label: "Application", icon: ["R2,2,20,8,2", "R2,14,20,8,2", "M6 6h.01M6 18h.01"] },
-      { id: "ua",        label: "Device",      icon: ["R5,2,14,20,2", "M12 18h.01"] },
-      { id: "guide",     label: "Guide",       icon: ["C12,12,10", "M12 16v-4", "M12 8h.01"] }
-    ],
-    /* Code-brackets icon (replaces the legacy shield from < 3.6) */
-    FAB: ["M16 18l6-6-6-6", "M8 6l-6 6 6 6"]
   };
 })();
 
@@ -4827,8 +5091,7 @@ function mountPanel() {
     const all = document.getElementsByTagName("*");
     for (let i = 0; i < all.length && i < 30000; i++) {
       const n = all[i];
-      const ln = n.localName;
-      if (["mobidevtools-host", "mobidevtools-plugin-layer", "glow-page-spacer", "glow-userscript-launcher"].includes(ln)) continue;
+      if (n.matches(glowSurfaceSelector)) continue;
       list.push(n);
     }
     return list;
@@ -7616,7 +7879,7 @@ function mountPanel() {
 /* Glow panel, adapted from MobiDevTools 4.5.2 (MIT). */
 (function () {
   "use strict";
-  const MDT_VERSION = "4.5.8";
+  const MDT_VERSION = "4.5.9";
   const PANEL_T0 = Date.now();
 
   /* ═══════════════════════════════════════════════════════════
@@ -7640,7 +7903,7 @@ function mountPanel() {
   installStyle(SHADOW, modules.MDT_STYLES(IS_MOBILE, IS_IOS).replace(/:root\s*\{/g, ":host {"));
   /* Shadow-aware lookups for code that used document.* on our own UI */
   const $q = (sel) => SHADOW.querySelector(sel);
-  const isToolNode = node => ["mobidevtools-host", "mobidevtools-plugin-layer", "glow-page-spacer", "glow-userscript-launcher"].includes(node?.localName);
+  const isToolNode = node => node?.matches?.(glowSurfaceSelector);
   /* Events that happen inside the panel stay inside the panel: without this a
      tap in MobiDevTools reached the page's own click/keyboard handlers
      ("click outside to close" menus, site shortcuts like "/" on GitHub…). */
@@ -7869,7 +8132,7 @@ function mountPanel() {
   /* 4.2: "–" minimizes to the floating button, "✕" closes DevTools on this page
      (nothing left on the page; reopen from the toolbar icon). */
   const minBtn = el("button"); minBtn.id = "mdt-minbtn"; minBtn.textContent = "\u2013";
-  minBtn.title = "Minimize (keep the floating button)";
+  minBtn.title = "Minimize (hold the page to reopen)";
   const menuBtn = el("button"); menuBtn.id = "mdt-menubtn"; menuBtn.textContent = "\u22ee";
   menuBtn.title = "Panels: show, hide, reorder (Ctrl+[ / Ctrl+] to switch)";
   menuBtn.setAttribute("aria-haspopup", "dialog"); menuBtn.setAttribute("aria-expanded", "false");
@@ -7887,7 +8150,7 @@ function mountPanel() {
   tbActions.appendChild(maxBtn);
   updateMaximizeControl();
   const closeBtn = el("button"); closeBtn.id = "mdt-closebtn"; closeBtn.textContent = "✕";
-  closeBtn.title = "Close DevTools on this page (reopen from the toolbar icon)";
+  closeBtn.title = "Close DevTools on this page";
   closeBtn.addEventListener("click", function () { closeDevTools(); }); tbActions.appendChild(closeBtn);
 
   function updateMaximizeControl() {
@@ -8464,7 +8727,7 @@ domSide.appendChild(listenersBody);
   };
   const _evLog = function (ev) {
     const t = ev.target;
-    if (closed || isToolNode(t) || t?.closest?.("mobidevtools-host,mobidevtools-plugin-layer,glow-userscript-launcher,glow-page-spacer")) return;
+    if (closed || t?.closest?.(glowSurfaceSelector)) return;
     const lbl = t && t.nodeType === 1 ? "<" + t.localName + (t.id ? "#" + t.id : "") + ">" : t === document ? "document" : "window";
     addLog({ type: "log", msg: "⏸ Event logpoint: " + ev.type + " on " + lbl, args: undefined });
   };
@@ -8853,12 +9116,6 @@ domSide.appendChild(listenersBody);
   const pcH = el("div","mdt-pick-cross-h"); pickCursor.appendChild(pcH);
   const pcV = el("div","mdt-pick-cross-v"); pickCursor.appendChild(pcV);
 
-  /* float button */
-  const fab = el("button"); fab.id="mdt-fab"; fab.title="Open Glow"; fab.setAttribute("aria-label", fab.title);
-  // Code-brackets icon from icons-data.js
-  fab.appendChild(svg((modules.MDT_ICONS && modules.MDT_ICONS.FAB) || ["M16 18l6-6-6-6","M8 6l-6 6 6 6"]));
-  fab.addEventListener("click",togglePanel);
-  SHADOW.appendChild(fab);
   SHADOW.appendChild(root);
   attachHost();
 
@@ -9043,7 +9300,6 @@ domSide.appendChild(listenersBody);
     hostWatcher.observe(document.documentElement, { childList: true });
     root.classList.add("open");
     root.inert = false;
-    fab.style.display = "none";
     mdtCloseToast.classList.remove("on");
     syncPanelViewport();
     updateSel();
@@ -9071,7 +9327,6 @@ domSide.appendChild(listenersBody);
     if (focused) focused.blur();
     root.classList.remove("open");
     root.inert = true;
-    fab.style.display = "flex";
     if (wasVisible && pluginState[ST.activeTab]) pluginHook(ST.activeTab, "onHide");
     if (_fraf != null) { cancelAnimationFrame(_fraf); _fraf = null; }
     suspendLayoutOverlays();
@@ -9135,11 +9390,9 @@ domSide.appendChild(listenersBody);
   }
 
 function togglePanel() { visible ? hidePanel() : showPanel(); }
-/* 4.2: close DevTools completely on this page. No floating button, no outline,
-   and it does not reopen on reload. The toolbar icon brings it back. */
+/* Closing stops capture and clears automatic reopening on reload. */
 function closeDevTools(silent) {
   hidePanel();
-  fab.style.display = "none";
   hostWatcher.disconnect();
   clearTimeout(hostRepair);
   hostRepair = 0;
@@ -9147,9 +9400,7 @@ function closeDevTools(silent) {
   updateSel();
   try { glowRuntime.send({ action: "closeDevTools" }); } catch (e) {}
   if (silent) return;
-  mdtCloseToast.textContent = IS_MOBILE
-    ? "Glow closed. Tap </> to reopen it."
-    : "Glow closed. Click </> to reopen it.";
+  mdtCloseToast.textContent = "Hold the page for 1.5 seconds to reopen Glow.";
   mdtCloseToast.classList.add("on");
   clearTimeout(closeDevTools._t);
   closeDevTools._t = setTimeout(function () { mdtCloseToast.classList.remove("on"); }, 4000);
@@ -14393,7 +14644,7 @@ function renderWorkspaceTree(ws, container) {
   }
   function pageSnapshot() {
     const clone = document.documentElement.cloneNode(true);
-    clone.querySelectorAll("mobidevtools-host,mobidevtools-plugin-layer,glow-page-spacer,glow-userscript-launcher")
+    clone.querySelectorAll(glowSurfaceSelector)
       .forEach(node => node.remove());
     const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) + "\n" : "";
     return doctype + clone.outerHTML;
@@ -15900,6 +16151,16 @@ function renderWorkspaceTree(ws, container) {
   /* ═══════════════════════════════════════════════════════════
      EXTENSION MESSAGES
   ═══════════════════════════════════════════════════════════ */
+  function applyMenuIntent({ tab, snippets, inspect, target }) {
+    if (!visible) showPanel();
+    if (inspect) {
+      if (target?.isConnected && target.ownerDocument === document) finishPick(target);
+      else { switchTab("elements"); startInspect(); }
+    } else if (tab) {
+      switchTab(tab);
+      if (snippets) showSnippetsNav();
+    }
+  }
   glowRuntime.listen(function (msg) {
     if (!msg) return;
     switch (msg.action) {
@@ -15907,8 +16168,11 @@ function renderWorkspaceTree(ws, container) {
         togglePanel();
         return Promise.resolve({ ok: true, visible: visible });
       case "setVisibility":
-        if (msg.visible) showPanel(); else { hidePanel(); fab.style.display = "flex"; }
+        if (msg.visible) showPanel(); else hidePanel();
         return Promise.resolve({ ok: true });
+      case "openFromMenu":
+        applyMenuIntent(msg.intent);
+        return;
       case "closeDevTools":
         closeDevTools(true);
         return Promise.resolve({ ok: true });
@@ -16040,7 +16304,11 @@ function renderWorkspaceTree(ws, container) {
       runDetectors();
       const pending = readSession("glow:plugin:pharos:pending", null);
       const last = pending?.url === location.origin + location.pathname && Date.now() - pending.at < 120000 ? "pharos" : SET.lastTab || "console";
-      switchTab(tabEls[last] && tabEls[last].dataset.detecting === "1" ? "console" : last);
+      if (pendingMenuAction) {
+        const intent = pendingMenuAction;
+        pendingMenuAction = null;
+        applyMenuIntent(intent);
+      } else switchTab(tabEls[last] && tabEls[last].dataset.detecting === "1" ? "console" : last);
     }
   }
   boot();
@@ -16052,6 +16320,7 @@ function renderWorkspaceTree(ws, container) {
 const activationKey = Symbol.for("glow.safari.activate");
 const navigationHooks = createMethodHooks();
 let stopNavigation;
+let pendingMenuAction;
 
 function publish(callback, target, options) {
   if (options) target[options.defineAs] = callback;
@@ -16090,7 +16359,7 @@ function activate(visibility) {
     catch (error) {
       stopCapture();
       writeSession(sessionKey, null);
-      showUserscriptLauncher();
+      pendingMenuAction = null;
       console.error("Glow could not open", error);
       return false;
     } finally { activating = false; mountingPanel = false; }
@@ -16109,10 +16378,18 @@ window[activationKey] = () => {
   return true;
 };
 
+function openGlowFromMenu(intent) {
+  if (!panelReady) {
+    pendingMenuAction = intent;
+    return activate("open");
+  }
+  startCapture();
+  notify({ action: "openFromMenu", intent });
+}
+
+installPageHold();
 const savedVisibility = readSession(sessionKey, null);
 if (savedVisibility === "open" || savedVisibility === "collapsed") activate(savedVisibility);
-else if (document.documentElement) showUserscriptLauncher();
-else document.addEventListener("DOMContentLoaded", showUserscriptLauncher, { once: true });
 
 function observeNavigation() {
   let lastURL = location.href;

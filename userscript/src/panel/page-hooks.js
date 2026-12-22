@@ -197,12 +197,8 @@
 
   function trackable(target) {
     if (mountingPanel) return false;
-    const tag = target?.localName;
-    if (tag === "mobidevtools-host" || tag === "glow-userscript-launcher") return false;
-    if (target instanceof Node) {
-      const host = target.getRootNode().host?.localName;
-      if (host === "mobidevtools-host" || host === "glow-userscript-launcher") return false;
-    }
+    if (target?.closest?.(glowSurfaceSelector)) return false;
+    if (target instanceof Node && target.getRootNode().host?.matches(glowSurfaceSelector)) return false;
     return true;
   }
 

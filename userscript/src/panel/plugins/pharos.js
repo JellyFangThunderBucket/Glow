@@ -96,8 +96,7 @@
     const all = document.getElementsByTagName("*");
     for (let i = 0; i < all.length && i < 30000; i++) {
       const n = all[i];
-      const ln = n.localName;
-      if (["mobidevtools-host", "mobidevtools-plugin-layer", "glow-page-spacer", "glow-userscript-launcher"].includes(ln)) continue;
+      if (n.matches(glowSurfaceSelector)) continue;
       list.push(n);
     }
     return list;

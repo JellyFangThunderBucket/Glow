@@ -11,8 +11,7 @@ function createVitals() {
 
   function ownUI(node) {
     if (!node) return false;
-    const tags = "mobidevtools-host,mobidevtools-plugin-layer,glow-page-spacer,glow-userscript-launcher";
-    return Boolean(node.closest?.(tags) || node.getRootNode?.().host?.closest?.(tags));
+    return Boolean(node.closest?.(glowSurfaceSelector) || node.getRootNode?.().host?.closest?.(glowSurfaceSelector));
   }
 
   function collect(type, list) {

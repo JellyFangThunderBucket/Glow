@@ -1407,18 +1407,6 @@
   .mdt-ualbl { font-size:10px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); font-family:var(--ui); }
   .mdt-uaval { font-size:12px; color:var(--wht); word-break:break-word; margin-top:1px; }
 
-  /* ══════ FLOAT BUTTON ══════ */
-  #mdt-fab {
-    position:fixed; z-index:2147483647; bottom:${IS_IOS ? "calc(14px + env(safe-area-inset-bottom, 0px))" : "14px"}; right:calc(14px + env(safe-area-inset-right, 0px));
-    width:${IS_MOBILE ? "46px" : "38px"}; height:${IS_MOBILE ? "46px" : "38px"}; border-radius:50%; border:none; cursor:pointer;
-    background:var(--bg); border:1px solid rgba(var(--glow-accent-rgb, 86,156,214),.4);
-    color:var(--acc); display:none; align-items:center; justify-content:center;
-    box-shadow:0 2px 12px rgba(0,0,0,.7); touch-action:manipulation;
-    transition:background .2s, transform .15s; -webkit-tap-highlight-color:transparent;
-  }
-  #mdt-fab:hover { background:var(--bg1); transform:scale(1.08); }
-  #mdt-fab svg { width:${IS_MOBILE ? "22px" : "18px"}; height:${IS_MOBILE ? "22px" : "18px"}; }
-
   /* ══════ INSPECT ══════ */
   #mdt-iov { position:fixed; inset:0; z-index:2147483643; display:none; cursor:crosshair; }
   #mdt-iov.on { display:block; }
@@ -1457,7 +1445,7 @@
   /* Honour prefers-reduced-motion: no animations when the user
      has "reduce motion" enabled in the system. */
   @media (prefers-reduced-motion: reduce) {
-    #mdt-root, #mdt-root *, #mdt-fab, #mdt-closetoast {
+    #mdt-root, #mdt-root *, #mdt-closetoast {
       animation-duration:0.01ms !important;
       transition-duration:0s !important;
       scroll-behavior:auto !important;

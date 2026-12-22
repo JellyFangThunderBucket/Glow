@@ -1,6 +1,7 @@
 const activationKey = Symbol.for("glow.safari.activate");
 const navigationHooks = createMethodHooks();
 let stopNavigation;
+let pendingMenuAction;
 
 function publish(callback, target, options) {
   if (options) target[options.defineAs] = callback;
@@ -39,7 +40,7 @@ function activate(visibility) {
     catch (error) {
       stopCapture();
       writeSession(sessionKey, null);
-      showUserscriptLauncher();
+      pendingMenuAction = null;
       console.error("Glow could not open", error);
       return false;
     } finally { activating = false; mountingPanel = false; }
@@ -58,10 +59,18 @@ window[activationKey] = () => {
   return true;
 };
 
+function openGlowFromMenu(intent) {
+  if (!panelReady) {
+    pendingMenuAction = intent;
+    return activate("open");
+  }
+  startCapture();
+  notify({ action: "openFromMenu", intent });
+}
+
+installPageHold();
 const savedVisibility = readSession(sessionKey, null);
 if (savedVisibility === "open" || savedVisibility === "collapsed") activate(savedVisibility);
-else if (document.documentElement) showUserscriptLauncher();
-else document.addEventListener("DOMContentLoaded", showUserscriptLauncher, { once: true });
 
 function observeNavigation() {
   let lastURL = location.href;

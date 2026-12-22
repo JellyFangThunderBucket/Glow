@@ -20,6 +20,7 @@ try {
     Element.prototype.attachShadow = function (options) {
       const root = attach.call(this, options);
       if (this.localName === "mobidevtools-host") window.panelForTest = root;
+      if (this.localName === "glow-context-menu") window.menuForTest = root;
       return root;
     };
   });
@@ -29,16 +30,27 @@ try {
     if (path === "/Glow.user.js") return route.fulfill({ body: source, contentType: "text/javascript" });
     return route.fulfill({
       contentType: "text/html",
-      body: '<!doctype html><meta name="viewport" content="width=device-width"><title>Glow mobile fixture</title><script src="/Glow.user.js"></script><script>console.log("fixture startup")</script>',
+      body: '<!doctype html><meta name="viewport" content="width=device-width"><title>Glow mobile fixture</title><h1>Hold here</h1><script src="/Glow.user.js"></script><script>console.log("fixture startup")</script>',
     });
   });
   await page.goto("https://glow.test/");
-  const launch = () => page.touchscreen.tap(397, 920);
+  const gestures = await page.context().newCDPSession(page);
+  const launch = async () => {
+    await gestures.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 60, y: 40 }] });
+    await page.waitForFunction(() => document.querySelector("glow-context-menu"));
+    await gestures.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    const position = await page.evaluate(() => {
+      const button = menuForTest.querySelector('[data-action="open"]');
+      const rect = button.getBoundingClientRect();
+      return [rect.x + rect.width / 2, rect.y + rect.height / 2];
+    });
+    await page.touchscreen.tap(...position);
+  };
   assert.equal(await page.locator("mobidevtools-host").count(), 0);
-  assert.equal(await page.locator("glow-userscript-launcher").count(), 1);
+  assert.equal(await page.locator("glow-context-menu").count(), 0);
   await launch();
   await page.waitForFunction(() => window.panelForTest?.querySelector("#mdt-root.open"));
-  assert.equal(await page.locator("glow-userscript-launcher").count(), 0);
+  assert.equal(await page.locator("glow-context-menu").count(), 0);
   await page.evaluate(async () => {
     const result = await fetch("/payload");
     console.log("Glow check", await result.json());
@@ -47,7 +59,7 @@ try {
   await page.reload();
   await page.waitForFunction(() => window.panelForTest?.textContent.includes("fixture startup"));
   await page.evaluate(() => panelForTest.querySelector("#mdt-closebtn").click());
-  assert.equal(await page.locator("glow-userscript-launcher").count(), 1);
+  assert.equal(await page.locator("glow-context-menu").count(), 0);
   await launch();
   await page.waitForFunction(() => panelForTest.querySelector("#mdt-root.open"));
   assert.deepEqual(errors, []);

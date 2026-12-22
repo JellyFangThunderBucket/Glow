@@ -1,10 +1,10 @@
 # Glow 4.5.2 capability inventory
 
-The installed userscript embeds the Safari panel and adds a local floating launcher. The baseline is the original Safari port at commit `d1466b3`. The Xcode checkout and original ZIP serve as reference artifacts.
+The installed userscript embeds the Safari panel and opens from a page hold menu. The baseline is the original Safari port at commit `d1466b3`. The Xcode checkout and original ZIP serve as reference artifacts.
 
 | Area | Existing controls and workflows to preserve |
 | --- | --- |
-| Shell | Floating launcher, minimize, close, handle drag and double-tap, tab strip, overflow indicators, tab sheet, tab selection, toggle visibility, drag reorder, arrow reorder, reset, keyboard shortcuts, preferences and tab restore |
+| Shell | Hold menu, inspect the held element, panel shortcuts, minimize, close, handle drag and double-tap, tab strip, overflow indicators, tab sheet, tab selection, toggle visibility, drag reorder, arrow reorder, reset, keyboard shortcuts, preferences and tab restore |
 | Elements | DOM tree and expansion, breadcrumbs, refresh, search, picker and cancel, highlights, context menu, copy, hide, delete, scrolling, HTML editing, Properties / Styles / Computed / Layout / Listeners, CSS cascade and editing, rule and declaration controls, grid/flex overlays, listener filters and removal, split resizing |
 | Console | Levels, filter, pause, clear, settings, timestamps, grouping, history, eager preview, REPL, completion, multiline, brackets, key row, top-level await, command-line helpers, object inspection, table, stack links, logs, errors, CSP and request messages, preservation and export, offline Explain |
 | Sources | File tree, file and debugger sidebars, file tabs, close, search, go to line, pretty-print, wrapping where offered, download and ZIP, Snippets create/rename/delete/run, workspace import/folder/file and download, line bookmarks, watch expressions, XHR, event, DOM, CSP and global-listener logpoints |
