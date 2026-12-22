@@ -134,7 +134,7 @@ function showPageMenu(target, x, y) {
       padding:max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
         max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
     .dismiss { position:absolute; inset:0; background:#0002; touch-action:none; }
-    .card { position:absolute; display:flex; flex-direction:column; width:292px; margin:0;
+    .card { position:absolute; display:flex; flex-direction:column; width:192px; margin:0;
       overflow:hidden; overscroll-behavior:contain; color:var(--wht); background:var(--bg);
       border:1px solid var(--bdr); border-top:2px solid var(--acc); border-radius:12px;
       box-shadow:0 12px 44px #0005, 0 2px 8px #0004; color-scheme:var(--glow-scheme, dark);
@@ -284,7 +284,7 @@ function showPageMenu(target, x, y) {
     const right = width - parseFloat(padding.paddingRight);
     const bottom = height - parseFloat(padding.paddingBottom);
     card.style.maxWidth = Math.max(0, right - minX) + "px";
-    card.style.maxHeight = Math.max(0, bottom - minY) + "px";
+    card.style.maxHeight = Math.max(0, Math.min(352, bottom - minY)) + "px";
     const rect = card.getBoundingClientRect();
     const menuX = x == null ? (width - rect.width) / 2 : x - left + 10;
     const menuY = y == null ? (height - rect.height) / 2 : y - top + 14;
