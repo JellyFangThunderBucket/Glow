@@ -1,101 +1,47 @@
 const glowSurfaceSelector = "mobidevtools-host,mobidevtools-plugin-layer,glow-page-spacer,glow-context-menu";
 
-function holdCalloutOff(target) {
-  const originalStyle = target.getAttribute("style");
-  const styles = ["-webkit-touch-callout", "user-select"].map(property => [
-    property, target.style.getPropertyValue(property), target.style.getPropertyPriority(property),
-  ]);
-  for (const [property] of styles) target.style.setProperty(property, "none", "important");
-  const temporaryStyle = target.getAttribute("style");
-  return () => {
-    if (target.getAttribute("style") === temporaryStyle) {
-      if (originalStyle === null) target.removeAttribute("style");
-      else target.setAttribute("style", originalStyle);
-      return;
-    }
-    // Keep unrelated inline changes made by the page during the hold.
-    for (const [property, value, priority] of styles) {
-      if (target.style.getPropertyValue(property) !== "none" || target.style.getPropertyPriority(property) !== "important") continue;
-      if (value) target.style.setProperty(property, value, priority);
-      else target.style.removeProperty(property);
-    }
-    if (originalStyle === null && !target.style.length) target.removeAttribute("style");
+function installPageTap() {
+  const passive = { capture: true, passive: true };
+  let points = new Map(), started = 0, target, canceled = false;
+  const moved = touch => {
+    const point = points.get(touch.identifier);
+    return !point || Math.hypot(touch.clientX - point.x, touch.clientY - point.y) > 10;
   };
-}
-
-function installPageHold() {
-  const holdMs = 1500;
-  const options = { capture: true, passive: true };
-  let hold;
-  let swallowClickUntil = 0;
-  let swallowTouchEnd = false;
-
-  function stop() {
-    if (!hold) return;
-    clearTimeout(hold.timer);
-    hold.restore?.();
-    if (hold.opened) swallowClickUntil = performance.now() + 850;
-    hold = null;
-  }
-
-  window.addEventListener("pointerdown", event => {
+  window.addEventListener("touchstart", event => {
     if (!event.isTrusted) return;
-    if (!event.isPrimary) { stop(); return; }
-    stop();
-    swallowClickUntil = 0;
-    swallowTouchEnd = false;
-    if (event.button !== 0 || pageMenu) return;
-    const path = event.composedPath();
-    if (path.some(node => node.matches?.(glowSurfaceSelector + ",input,textarea,select") || node.isContentEditable)) return;
-    if (window.getSelection()?.isCollapsed === false) return;
-    const target = event.target;
-    if (!(target instanceof Element)) return;
-    const current = hold = {
-      id: event.pointerId, x: event.clientX, y: event.clientY, touch: event.pointerType === "touch",
-    };
-    if (current.touch && target.style) {
-      // Link previews can use the anchor's style even when a child was hit.
-      const link = target.closest("a[href]");
-      const targets = link?.style && link !== target ? [target, link] : [target];
-      const restore = targets.map(holdCalloutOff);
-      current.restore = () => restore.forEach(reset => reset());
+    if (event.touches.length === event.changedTouches.length) {
+      points = new Map();
+      started = performance.now();
+      target = event.target;
+      canceled = Boolean(pageMenu);
     }
-    current.timer = setTimeout(() => {
-      if (hold !== current || !target.isConnected || document.hidden) { stop(); return; }
-      showPageMenu(target, current.x, current.y);
-      current.opened = Boolean(pageMenu);
-      swallowTouchEnd = current.touch && current.opened;
-    }, holdMs);
-  }, options);
-  window.addEventListener("pointermove", event => {
-    if (hold?.id === event.pointerId && !hold.opened &&
-        Math.hypot(event.clientX - hold.x, event.clientY - hold.y) > 10) stop();
-  }, options);
-  for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
-    window.addEventListener(name, event => { if (event.pointerId === hold?.id) stop(); }, options);
+    if (event.touches.length > 2 || performance.now() - started > 180 ||
+        event.composedPath().some(node => node.matches?.(glowSurfaceSelector + ",input,textarea,select") || node.isContentEditable) ||
+        window.getSelection()?.isCollapsed === false) canceled = true;
+    for (const touch of event.changedTouches) {
+      points.set(touch.identifier, { x: touch.clientX, y: touch.clientY });
+    }
+    if (points.size > 2) canceled = true;
+  }, passive);
+  window.addEventListener("touchmove", event => {
+    if (event.isTrusted && Array.from(event.changedTouches).some(moved)) canceled = true;
+  }, passive);
+  for (const type of ["touchcancel", "scroll", "pagehide"]) {
+    window.addEventListener(type, () => { canceled = true; }, passive);
   }
   window.addEventListener("touchend", event => {
-    if (!event.isTrusted || !swallowTouchEnd) return;
-    swallowTouchEnd = false;
-    if (event.cancelable) event.preventDefault();
-    event.stopImmediatePropagation();
+    if (!event.isTrusted || canceled) return;
+    if (points.size !== 2 || performance.now() - started > 300 ||
+        Array.from(event.changedTouches).some(moved) || !event.cancelable) {
+      canceled = true;
+      return;
+    }
+    event.preventDefault();
+    if (event.touches.length) return;
+    canceled = true;
+    const point = points.values().next().value;
+    if (target?.isConnected) showPageMenu(target, point.x, point.y);
   }, { capture: true, passive: false });
-  window.addEventListener("touchcancel", () => { swallowTouchEnd = false; }, options);
-  window.addEventListener("scroll", () => { if (!hold?.opened) stop(); }, options);
-  window.visualViewport?.addEventListener("resize", stop, { passive: true });
-  window.addEventListener("blur", stop);
-  window.addEventListener("pagehide", () => { stop(); pageMenu?.(); });
-  window.addEventListener("contextmenu", event => {
-    if (!hold?.touch && !(event.pointerType === "touch" && performance.now() < swallowClickUntil)) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-  }, true);
-  window.addEventListener("click", event => {
-    if (!event.isTrusted || !event.detail || performance.now() >= swallowClickUntil) return;
-    swallowClickUntil = 0;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-  }, true);
   window.addEventListener("keydown", event => {
     if (event.isTrusted && pageMenu && event.key === "Escape") {
       event.preventDefault();

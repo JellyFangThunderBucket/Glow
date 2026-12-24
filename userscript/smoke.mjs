@@ -36,9 +36,9 @@ try {
   await page.goto("https://glow.test/");
   const gestures = await page.context().newCDPSession(page);
   const launch = async () => {
-    await gestures.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 60, y: 40 }] });
-    await page.waitForFunction(() => document.querySelector("glow-context-menu"));
+    await gestures.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 60, y: 40 }, { x: 85, y: 40 }] });
     await gestures.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForFunction(() => document.querySelector("glow-context-menu"));
     const position = await page.evaluate(() => {
       const button = menuForTest.querySelector('[data-action="open"]');
       const rect = button.getBoundingClientRect();

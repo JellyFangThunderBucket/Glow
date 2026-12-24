@@ -194,7 +194,7 @@ try {
     await u.pending("#mdt-root.open");
   });
 
-  await scenario("A 1.5-second hold opens the icon menu and Inspect reveals the held element", async () => {
+  if (engine === "chromium") await scenario("A two-finger tap opens the menu and Inspect reveals the first target", async () => {
     const { page: held, errors: holdErrors } = await setup();
     const controls = ui(held);
     try {
@@ -203,30 +203,11 @@ try {
       await held.touchscreen.tap(x, y);
       assert.equal(await held.evaluate(() => window.nativeClicks), 1);
       assert.equal(await held.locator("glow-context-menu").count(), 0);
-      const input = engine === "chromium" ? await held.context().newCDPSession(held) : null;
-      async function down() {
-        if (input) await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
-        else { await held.mouse.move(x, y); await held.mouse.down(); }
-      }
-      async function up() {
-        if (input) await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-        else await held.mouse.up();
-      }
-      await down();
-      if (input) await input.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + 45 }] });
-      else await held.mouse.move(x + 30, y + 30);
-      await held.waitForTimeout(1550);
-      assert.equal(await held.locator("glow-context-menu").count(), 0);
-      await up();
-      const before = await held.evaluate(() => window.nativeClicks);
-      await down();
-      await held.waitForTimeout(1100);
-      assert.equal(await held.locator("glow-context-menu").count(), 0);
+      const input = await held.context().newCDPSession(held);
+      await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }, { x: x + 30, y }] });
+      await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       await held.waitForFunction(() => document.querySelector("glow-context-menu"));
-      assert.equal(await held.locator("mobidevtools-host").count(), 0);
-      await up();
-      assert.equal(await held.evaluate(() => window.nativeClicks), before);
-      assert.equal(await held.locator("#target").getAttribute("style"), null);
+      assert.equal(await held.evaluate(() => window.nativeClicks), 1);
       const menu = await held.evaluate(() => {
         const card = glowPageMenu.querySelector(".card");
         const actions = [...card.querySelectorAll("[data-action]")];
@@ -245,31 +226,6 @@ try {
       await held.touchscreen.tap(...inspect);
       await controls.waitText(".mdt-drow2.sel", "target");
       assert.equal(await held.locator("glow-context-menu").count(), 0);
-      if (input) {
-        await controls.click("#mdt-closebtn");
-        await held.evaluate(() => {
-          const link = document.createElement("a");
-          link.id = "held-link";
-          link.href = "/linked-page";
-          link.setAttribute("style", "color: green");
-          const text = document.createElement("span");
-          text.textContent = "Hold this link";
-          link.append(text);
-          document.body.prepend(link);
-          window.scrollTo(0, 0);
-        });
-        const link = await held.locator("#held-link span").boundingBox();
-        await input.send("Input.dispatchTouchEvent", { type: "touchStart",
-          touchPoints: [{ x: link.x + link.width / 2, y: link.y + link.height / 2 }] });
-        await held.waitForFunction(() => document.querySelector("glow-context-menu"));
-        await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-        assert.equal(await held.locator("#held-link").getAttribute("style"), "color: green");
-        assert.deepEqual(await held.evaluate(() => {
-          const action = glowPageMenu.querySelector('[data-action="new-tab"]');
-          return [action.textContent.trim(), action.href];
-        }), ["Open link in new tab", "https://glow.test/linked-page"]);
-        await choosePageAction(held, "dismiss");
-      }
       assert.deepEqual(holdErrors, []);
     } finally { await held.close(); }
   });

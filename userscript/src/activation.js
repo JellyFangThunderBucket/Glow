@@ -68,7 +68,7 @@ function openGlowFromMenu(intent) {
   notify({ action: "openFromMenu", intent });
 }
 
-installPageHold();
+installPageTap();
 const savedVisibility = readSession(sessionKey, null);
 if (savedVisibility === "open" || savedVisibility === "collapsed") activate(savedVisibility);
 
