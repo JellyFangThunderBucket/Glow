@@ -254,7 +254,7 @@
   /* 4.2: "–" minimizes to the floating button, "✕" closes DevTools on this page
      (nothing left on the page; reopen from the toolbar icon). */
   const minBtn = el("button"); minBtn.id = "mdt-minbtn"; minBtn.textContent = "\u2013";
-  minBtn.title = "Minimize (tap the page with two fingers to reopen)";
+  minBtn.title = "Minimize (tap the floating button to reopen)";
   const menuBtn = el("button"); menuBtn.id = "mdt-menubtn"; menuBtn.textContent = "\u22ee";
   menuBtn.title = "Panels: show, hide, reorder (Ctrl+[ / Ctrl+] to switch)";
   menuBtn.setAttribute("aria-haspopup", "dialog"); menuBtn.setAttribute("aria-expanded", "false");
@@ -1418,6 +1418,7 @@ domSide.appendChild(listenersBody);
   function showPanel() {
     const wasVisible = visible;
     visible = true;
+    setLauncherVisible(false);
     attachHost();
     hostWatcher.observe(document.documentElement, { childList: true });
     root.classList.add("open");
@@ -1440,6 +1441,7 @@ domSide.appendChild(listenersBody);
   function hidePanel() {
     const wasVisible = visible;
     visible = false;
+    setLauncherVisible(true);
     if (inspecting) cancelPick();
     endResize(true);
     closeTabMenu();
@@ -1522,7 +1524,7 @@ function closeDevTools(silent) {
   updateSel();
   try { glowRuntime.send({ action: "closeDevTools" }); } catch (e) {}
   if (silent) return;
-  mdtCloseToast.textContent = "Tap the page with two fingers to reopen Glow.";
+  mdtCloseToast.textContent = "Tap the floating button to reopen Glow.";
   mdtCloseToast.classList.add("on");
   clearTimeout(closeDevTools._t);
   closeDevTools._t = setTimeout(function () { mdtCloseToast.classList.remove("on"); }, 4000);

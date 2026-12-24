@@ -895,50 +895,82 @@ function glowThemeCSS() {
   };
 })();
 
-const glowSurfaceSelector = "mobidevtools-host,mobidevtools-plugin-layer,glow-page-spacer,glow-context-menu";
+const glowSurfaceSelector = "mobidevtools-host,mobidevtools-plugin-layer,glow-page-spacer,glow-context-menu,glow-launch-button";
 
-function installPageTap() {
-  const passive = { capture: true, passive: true };
-  let points = new Map(), started = 0, target, canceled = false;
-  const moved = touch => {
-    const point = points.get(touch.identifier);
-    return !point || Math.hypot(touch.clientX - point.x, touch.clientY - point.y) > 10;
-  };
-  window.addEventListener("touchstart", event => {
-    if (!event.isTrusted) return;
-    if (event.touches.length === event.changedTouches.length) {
-      points = new Map();
-      started = performance.now();
-      target = event.target;
-      canceled = Boolean(pageMenu);
+let launcherHost;
+
+function setLauncherVisible(visible) {
+  launcherHost?.style.setProperty("display", visible ? "contents" : "none", "important");
+}
+
+function installLauncher() {
+  function mount() {
+    const host = launcherHost = document.createElement("glow-launch-button");
+    host.style.setProperty("all", "initial", "important");
+    setLauncherVisible(!panelReady || launchVisibility !== "open");
+    const shadow = host.attachShadow({ mode: "closed" });
+    installStyle(shadow, `
+      button { position:fixed; z-index:2147483647; width:36px; height:36px; padding:0;
+        border:1px solid #777; border-radius:50%; background:#333; opacity:.8;
+        touch-action:none; cursor:grab; -webkit-tap-highlight-color:transparent; }
+      button:focus-visible { outline:2px solid #569cd6; outline-offset:2px; }
+    `);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("aria-label", "Open Glow");
+    let position, drag, suppressClick = false;
+    try { position = JSON.parse(localStorage.getItem("glow:launcher-position")); } catch {}
+    function bounds() {
+      const view = window.visualViewport;
+      const left = (view?.offsetLeft || 0) + 8, top = (view?.offsetTop || 0) + 8;
+      return { left, top, width: Math.max(0, (view?.width || innerWidth) - 52),
+        height: Math.max(0, (view?.height || innerHeight) - 52) };
     }
-    if (event.touches.length > 2 || performance.now() - started > 180 ||
-        event.composedPath().some(node => node.matches?.(glowSurfaceSelector + ",input,textarea,select") || node.isContentEditable) ||
-        window.getSelection()?.isCollapsed === false) canceled = true;
-    for (const touch of event.changedTouches) {
-      points.set(touch.identifier, { x: touch.clientX, y: touch.clientY });
+    const clamp = n => Math.max(0, Math.min(1, n));
+    function place() {
+      const { left, top, width, height } = bounds();
+      button.style.left = left + width * (Number.isFinite(position?.x) ? clamp(position.x) : 1) + "px";
+      button.style.top = top + height * (Number.isFinite(position?.y) ? clamp(position.y) : .7) + "px";
     }
-    if (points.size > 2) canceled = true;
-  }, passive);
-  window.addEventListener("touchmove", event => {
-    if (event.isTrusted && Array.from(event.changedTouches).some(moved)) canceled = true;
-  }, passive);
-  for (const type of ["touchcancel", "scroll", "pagehide"]) {
-    window.addEventListener(type, () => { canceled = true; }, passive);
+    button.addEventListener("pointerdown", event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      suppressClick = false;
+      const rect = button.getBoundingClientRect();
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top };
+      button.setPointerCapture(event.pointerId);
+    });
+    button.addEventListener("pointermove", event => {
+      if (drag?.id !== event.pointerId) return;
+      const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+      if (!suppressClick && Math.hypot(dx, dy) < 6) return;
+      suppressClick = true;
+      const { left, top, width, height } = bounds();
+      position = { x: clamp((drag.left + dx - left) / (width || 1)),
+        y: clamp((drag.top + dy - top) / (height || 1)) };
+      place();
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      button.addEventListener(type, event => {
+        if (drag?.id !== event.pointerId) return;
+        drag = null;
+        if (suppressClick && position) {
+          try { localStorage.setItem("glow:launcher-position", JSON.stringify(position)); } catch {}
+        }
+      });
+    }
+    button.addEventListener("click", event => {
+      event.stopPropagation();
+      if (event.isTrusted && (!suppressClick || event.detail === 0)) openGlowFromMenu({});
+    });
+    window.addEventListener("resize", place, { passive: true });
+    window.visualViewport?.addEventListener("resize", place, { passive: true });
+    window.visualViewport?.addEventListener("scroll", place, { passive: true });
+    shadow.append(button);
+    document.documentElement.append(host);
+    place();
   }
-  window.addEventListener("touchend", event => {
-    if (!event.isTrusted || canceled) return;
-    if (points.size !== 2 || performance.now() - started > 300 ||
-        Array.from(event.changedTouches).some(moved) || !event.cancelable) {
-      canceled = true;
-      return;
-    }
-    event.preventDefault();
-    if (event.touches.length) return;
-    canceled = true;
-    const point = points.values().next().value;
-    if (target?.isConnected) showPageMenu(target, point.x, point.y);
-  }, { capture: true, passive: false });
+  if (document.documentElement) mount();
+  else document.addEventListener("DOMContentLoaded", mount, { once: true });
   window.addEventListener("keydown", event => {
     if (event.isTrusted && pageMenu && event.key === "Escape") {
       event.preventDefault();
@@ -8078,7 +8110,7 @@ function mountPanel() {
   /* 4.2: "–" minimizes to the floating button, "✕" closes DevTools on this page
      (nothing left on the page; reopen from the toolbar icon). */
   const minBtn = el("button"); minBtn.id = "mdt-minbtn"; minBtn.textContent = "\u2013";
-  minBtn.title = "Minimize (tap the page with two fingers to reopen)";
+  minBtn.title = "Minimize (tap the floating button to reopen)";
   const menuBtn = el("button"); menuBtn.id = "mdt-menubtn"; menuBtn.textContent = "\u22ee";
   menuBtn.title = "Panels: show, hide, reorder (Ctrl+[ / Ctrl+] to switch)";
   menuBtn.setAttribute("aria-haspopup", "dialog"); menuBtn.setAttribute("aria-expanded", "false");
@@ -9242,6 +9274,7 @@ domSide.appendChild(listenersBody);
   function showPanel() {
     const wasVisible = visible;
     visible = true;
+    setLauncherVisible(false);
     attachHost();
     hostWatcher.observe(document.documentElement, { childList: true });
     root.classList.add("open");
@@ -9264,6 +9297,7 @@ domSide.appendChild(listenersBody);
   function hidePanel() {
     const wasVisible = visible;
     visible = false;
+    setLauncherVisible(true);
     if (inspecting) cancelPick();
     endResize(true);
     closeTabMenu();
@@ -9346,7 +9380,7 @@ function closeDevTools(silent) {
   updateSel();
   try { glowRuntime.send({ action: "closeDevTools" }); } catch (e) {}
   if (silent) return;
-  mdtCloseToast.textContent = "Tap the page with two fingers to reopen Glow.";
+  mdtCloseToast.textContent = "Tap the floating button to reopen Glow.";
   mdtCloseToast.classList.add("on");
   clearTimeout(closeDevTools._t);
   closeDevTools._t = setTimeout(function () { mdtCloseToast.classList.remove("on"); }, 4000);
@@ -16333,7 +16367,7 @@ function openGlowFromMenu(intent) {
   notify({ action: "openFromMenu", intent });
 }
 
-installPageTap();
+installLauncher();
 const savedVisibility = readSession(sessionKey, null);
 if (savedVisibility === "open" || savedVisibility === "collapsed") activate(savedVisibility);
 

@@ -12,7 +12,7 @@ Glow brings Francesco De Stefano’s MobiDevTools panels to Safari on iPhone. It
 
 1. Install [Userscripts from the App Store](https://apps.apple.com/app/userscripts/id1463298887), open it to set up its scripts folder, and enable it under **Settings → Apps → Safari → Extensions**.
 2. In Safari, open the [standalone Glow.user.js](https://raw.githubusercontent.com/JellyFangThunderBucket/Glow/main/Glow.user.js). Tap **Userscripts** in Safari’s page menu and select the install prompt. If the prompt is absent, save the file as `Glow.user.js` in your Userscripts folder in Files.
-3. Visit the site you want to inspect, allow Userscripts access, and reload. Tap the page with **two fingers** to open the Glow menu, then choose **Open Glow** or **Inspect**. If you already have Glow, replace the previous file.
+3. Visit the site you want to inspect, allow Userscripts access, and reload. Tap the plain floating button to open Glow. Drag it to move it. If you already have Glow, replace the previous file.
 
 The userscript contains its own code and styles. Installation uses the Userscripts Safari extension and requires no Glow app, Mac, build, certificate, or profile.
 
@@ -40,7 +40,7 @@ The original native Safari extension lives in [iOS](iOS/) and uses the separate 
 3. Select the **Glow** scheme and your connected iPhone, then run. Follow any device pairing and Developer Mode prompts from Xcode.
 4. On the iPhone, go to **Settings → Apps → Safari → Extensions → Glow** and enable it. On a website, open Safari’s page menu, choose **Glow**, then **Open or hide DevTools**. Grant site access when Safari asks.
 
-Reload the page once after opening Glow to capture page startup and stores that connect early. Minimize keeps capture running. Close stops capture until you reopen Glow from the two-finger menu. With a keyboard, use **Option/Alt + Shift + G** to open the same menu.
+Reload the page once after opening Glow to capture page startup and stores that connect early. Minimize keeps capture running. Close stops capture until you reopen Glow with the floating button. With a keyboard, use **Option/Alt + Shift + G** to open the same menu.
 
 ### Original Safari panels and controls
 

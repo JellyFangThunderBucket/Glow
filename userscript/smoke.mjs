@@ -20,7 +20,7 @@ try {
     Element.prototype.attachShadow = function (options) {
       const root = attach.call(this, options);
       if (this.localName === "mobidevtools-host") window.panelForTest = root;
-      if (this.localName === "glow-context-menu") window.menuForTest = root;
+      if (this.localName === "glow-launch-button") window.launcherForTest = root;
       return root;
     };
   });
@@ -34,18 +34,17 @@ try {
     });
   });
   await page.goto("https://glow.test/");
-  const gestures = await page.context().newCDPSession(page);
-  const launch = async () => {
-    await gestures.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 60, y: 40 }, { x: 85, y: 40 }] });
-    await gestures.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    await page.waitForFunction(() => document.querySelector("glow-context-menu"));
-    const position = await page.evaluate(() => {
-      const button = menuForTest.querySelector('[data-action="open"]');
-      const rect = button.getBoundingClientRect();
-      return [rect.x + rect.width / 2, rect.y + rect.height / 2];
-    });
-    await page.touchscreen.tap(...position);
-  };
+  const position = () => page.evaluate(() => {
+    const rect = launcherForTest.querySelector("button").getBoundingClientRect();
+    return [rect.x + rect.width / 2, rect.y + rect.height / 2];
+  });
+  const launch = async () => page.touchscreen.tap(...await position());
+  const [x, y] = await position();
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 90, y - 80, { steps: 4 });
+  await page.mouse.up();
+  assert.ok((await position())[0] < x - 70);
   assert.equal(await page.locator("mobidevtools-host").count(), 0);
   assert.equal(await page.locator("glow-context-menu").count(), 0);
   await launch();

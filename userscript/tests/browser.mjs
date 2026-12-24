@@ -194,42 +194,6 @@ try {
     await u.pending("#mdt-root.open");
   });
 
-  if (engine === "chromium") await scenario("A two-finger tap opens the menu and Inspect reveals the first target", async () => {
-    const { page: held, errors: holdErrors } = await setup();
-    const controls = ui(held);
-    try {
-      const point = await held.locator("#target").boundingBox();
-      const x = point.x + point.width / 2, y = point.y + point.height / 2;
-      await held.touchscreen.tap(x, y);
-      assert.equal(await held.evaluate(() => window.nativeClicks), 1);
-      assert.equal(await held.locator("glow-context-menu").count(), 0);
-      const input = await held.context().newCDPSession(held);
-      await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }, { x: x + 30, y }] });
-      await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      await held.waitForFunction(() => document.querySelector("glow-context-menu"));
-      assert.equal(await held.evaluate(() => window.nativeClicks), 1);
-      const menu = await held.evaluate(() => {
-        const card = glowPageMenu.querySelector(".card");
-        const actions = [...card.querySelectorAll("[data-action]")];
-        const footer = card.querySelector(".footer .row");
-        return {
-          labeled: actions.every(item => item.querySelector("svg") && (item.textContent.trim() || item.ariaLabel)),
-          last: actions.at(-1).textContent.trim(), footer: footer.dataset.action,
-          description: card.querySelector(".target").textContent,
-        };
-      });
-      assert.deepEqual(menu, { labeled: true, last: "Inspect", footer: "inspect", description: "button#target" });
-      const inspect = await held.evaluate(() => {
-        const r = glowPageMenu.querySelector('[data-action="inspect"]').getBoundingClientRect();
-        return [r.x + r.width / 2, r.y + r.height / 2];
-      });
-      await held.touchscreen.tap(...inspect);
-      await controls.waitText(".mdt-drow2.sel", "target");
-      assert.equal(await held.locator("glow-context-menu").count(), 0);
-      assert.deepEqual(holdErrors, []);
-    } finally { await held.close(); }
-  });
-
   await scenario("Page menu actions open tabs, reload, dismiss, copy and fit a short landscape viewport", async () => {
     const { page: actionPage, errors: actionErrors } = await setup();
     const controls = ui(actionPage);
