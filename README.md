@@ -20,6 +20,9 @@ Open **Panels (⋮) → Theme** to switch between **Glow Dark**, **Dracula**, an
 
 Tap the **square beside minimize** to fill Safari’s visible page area. Tap the overlapping squares to restore your docked height. In **Sources → Snippets**, tap the code to edit it above the keyboard.
 
+Network capture starts when the userscript runs. Minimize and close leave Network capture running in memory. Open Glow before reloading to capture early Console messages and stores that connect during startup. With a keyboard, use **Option/Alt + Shift + G** to open the same menu.
+
+- [4.5.10 Network capture upgrade and platform limits](docs/NETWORK-CAPTURE.md)
 - [4.5.9 two-finger menu and direct inspection](docs/Glow-4.5.9-Release-Notes.md)
 - [4.5.8 saved snippets](docs/Glow-4.5.8-Release-Notes.md)
 - [4.5.7 control audit, fixes, and verification](docs/Glow-4.5.7-Release-Notes.md)
@@ -40,8 +43,6 @@ The original native Safari extension lives in [iOS](iOS/) and uses the separate 
 3. Select the **Glow** scheme and your connected iPhone, then run. Follow any device pairing and Developer Mode prompts from Xcode.
 4. On the iPhone, go to **Settings → Apps → Safari → Extensions → Glow** and enable it. On a website, open Safari’s page menu, choose **Glow**, then **Open or hide DevTools**. Grant site access when Safari asks.
 
-Reload the page once after opening Glow to capture page startup and stores that connect early. Minimize keeps capture running. Close stops capture until you reopen Glow with the floating button. With a keyboard, use **Option/Alt + Shift + G** to open the same menu.
-
 ### Original Safari panels and controls
 
 | Panel | Features brought over |
@@ -49,7 +50,7 @@ Reload the page once after opening Glow to capture page startup and stores that 
 | Elements | DOM tree, picker, breadcrumbs, HTML editing, matched and computed CSS, cascade trace, grid and flex overlays, event listeners |
 | Console | Page logs and errors, expandable objects, tables, groups, history within the document, autocomplete, command-line helpers, top-level await, offline error explanations |
 | Sources | Source tree, syntax highlighting, Pretty-print, find, go to line, snippets, workspace import, ZIP export, watches, logpoints, CSP violations |
-| Network | Resource Timing, page Fetch and XHR, WebSocket entries, headers and payloads exposed to page code, text response and JSON preview, filters, Copy as cURL or fetch, HAR |
+| Network | Resource Timing, Fetch, XHR, WebSocket frames, EventSource messages, beacons, form intent, and accessible frames, headers and payloads exposed to page code, text response and JSON preview, filters, Copy as cURL or fetch, HAR |
 | Performance | FPS, navigation and resource timing, Web Vitals supported by WebKit |
 | Application | Web Storage, JavaScript-visible cookies, IndexedDB, Cache Storage, manifest, service workers, subject to WebKit API availability |
 | Device and Guide | Browser and viewport details, interactive tour, touch and resizing controls, panel show/hide/reorder |
@@ -60,7 +61,7 @@ Reload the page once after opening Glow to capture page startup and stores that 
 
 ### Platform behavior in the original port
 
-- **Network:** Glow sees data available to the top-level page. Safari controls which cross-origin headers, bodies, and timing fields are exposed. Firefox’s raw request stream, HttpOnly cookies, remote IPs, and tracker classification are unavailable. Static resources and pre-activation requests may have timing only. Text Fetch and XHR response capture has a 128 KB limit and a bounded in-memory cache.
+- **Network:** Glow sees page-accessible data in the top-level document and same-origin frames it can attach to. Safari controls which cross-origin headers, bodies, and timing fields are exposed. Firefox’s raw request stream, HttpOnly cookies, remote IPs, and tracker classification are unavailable. Static resources and requests that precede interception may have timing only. Text previews have a 128 KiB per-body limit and a configurable 1, 2, or 4 MiB response cache. See the [network capture notes](docs/NETWORK-CAPTURE.md).
 - **Console:** Code runs with the page’s JavaScript permissions. If Content Security Policy disables evaluation, logs and inspection remain available. JavaScript stepping is available through Safari Web Inspector on a Mac.
 - **Error explanations:** The offline explanation library is included. Firefox’s on-device model API and its setup screen are unavailable in Safari.
 - **Storage:** Glow runs alongside the inspected website so its framework inspectors can access live objects. The current tab retains same-origin panel preferences. Console command history and watch expressions stay in the current document. Snippets save automatically in localStorage for the exact website origin and are readable by that site’s scripts. Clearing the site’s data in Safari can remove them. If you enable Preserve, text from page logs or limited request metadata goes into the site’s sessionStorage for that tab. Preserve is off by default. No telemetry or external model service is used.

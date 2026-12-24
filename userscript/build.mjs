@@ -14,7 +14,7 @@ const [license, runtime, privacy, network, vitals, activation, themes, icons, la
 const header = `// ==UserScript==
 // @name         Glow
 // @namespace    Glow
-// @version      4.5.9
+// @version      4.5.10
 // @description  Glow developer tools for Safari
 // @match        http://*/*
 // @match        https://*/*

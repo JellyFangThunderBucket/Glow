@@ -89,3 +89,75 @@ test("vitals distinguish missing measurements from observed zero and apply sessi
   assert.equal(metrics.read().inp, 160);
   metrics.stop();
 });
+
+test("network capture preserves fetch streams and rejections, correlates timing and evicts bounded previews", async () => {
+  const networkSource = await read("../src/network.js");
+  const page = new EventTarget();
+  const document = Object.assign(new EventTarget(), {
+    baseURI: "https://fixture.test/", querySelectorAll: () => [],
+  });
+  const failure = new Error("native rejection");
+  let publishTiming;
+  Object.assign(page, {
+    document, location: new URL(document.baseURI),
+    performance: { timeOrigin: 1000, now: () => 5, getEntriesByType: () => [] },
+    Request, Response, URL, Headers, FormData, URLSearchParams, Object,
+    HTMLFormElement: class { submit() {} },
+    PerformanceObserver: class {
+      constructor(fn) { publishTiming = item => fn({ getEntries: () => [item] }); }
+      observe() {}
+      disconnect() {}
+    },
+    fetch: async input => {
+      if (input === "/fail") throw failure;
+      if (input === "/stream") {
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("first "));
+            controller.enqueue(new TextEncoder().encode("second"));
+            controller.close();
+          },
+        }), { headers: { "content-type": "text/plain" } });
+      }
+      return new Response("x".repeat(140000), { headers: { "content-type": "text/plain" } });
+    },
+  });
+  const native = page.fetch;
+  const api = vm.runInNewContext(runtimeSource + networkSource +
+    "\nstartNetworkCapture(); modules.network.setEnabled(true); modules.network", {
+    window: page, document, performance: page.performance, URL, Headers, FormData, URLSearchParams,
+    TextDecoder, AbortController, setTimeout, clearTimeout, addEventListener() {},
+    Object, MutationObserver: class { observe() {} disconnect() {} },
+  });
+  try {
+    api.setBodyBudget(1);
+    const request = new Request("https://fixture.test/request", { method: "POST", body: "untouched" });
+    const first = await page.fetch(request);
+    assert.equal(await request.text(), "untouched");
+    assert.equal((await first.text()).length, 140000);
+    const timing = { name: request.url, initiatorType: "fetch", entryType: "resource", startTime: 5, responseEnd: 15 };
+    publishTiming(timing);
+    publishTiming(timing);
+    const record = api.snapshot().find(entry => entry.url === request.url);
+    assert.equal(api.snapshot().filter(entry => entry.url === request.url).length, 1);
+    assert.equal(record.method, "POST");
+    assert.equal(record.source, "Fetch");
+    assert.equal(record.timingSource, "Resource Timing");
+    assert.match(record.requestBodyReason, /untouched/);
+    const stream = await page.fetch("/stream");
+    assert.equal(await stream.text(), "first second");
+    const streamId = api.snapshot().find(entry => entry.url.endsWith("/stream")).id;
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(api.body(streamId)?.body, "first second");
+    for (let i = 0; i < 6; i++) await (await page.fetch("/large-" + i)).text();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(api.body(record.id), undefined);
+    const retained = api.snapshot().map(item => api.body(item.id)).filter(Boolean);
+    assert.ok(retained.reduce((sum, item) => sum + item.bytes, 0) <= 1024 * 1024);
+    assert.ok(retained.some(item => item.body.length === 128 * 1024 && /truncated/.test(item.note)));
+    await assert.rejects(page.fetch("/fail"), error => error === failure);
+  } finally {
+    api.setEnabled(false);
+  }
+  assert.equal(page.fetch, native);
+});

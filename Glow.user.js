@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Glow
 // @namespace    Glow
-// @version      4.5.9
+// @version      4.5.10
 // @description  Glow developer tools for Safari
 // @match        http://*/*
 // @match        https://*/*
@@ -275,6 +275,7 @@ function maskedNetwork(entry) {
     ...entry, url: maskURL(entry.url), originUrl: maskURL(entry.originUrl),
     finalUrl: maskURL(entry.finalUrl), reqHeaders: maskHeaders(entry.reqHeaders),
     resHeaders: maskHeaders(entry.resHeaders), reqBody,
+    frames: entry.frames?.map(frame => ({ ...frame, text: frame.text == null ? null : maskedValue })),
   };
 }
 
@@ -284,17 +285,38 @@ function startNetworkCapture() {
   const responses = new Map();
   const updates = new Map();
   const evicted = new Set();
-  const observed = new Set();
+  const observed = new WeakSet();
+  const payloads = new Map();
   const matches = new Map();
   const requests = new WeakMap();
-  const hooks = createMethodHooks();
+  const realms = new Map();
+  let frameScanTimer;
+  const captureStartedAt = performance.now();
   const maxEntries = 1500;
   const bodyLimit = 128 * 1024;
-  const maxBodies = 24;
+  const configuredBudget = readSession("glow:network-body-budget", 2);
+  let maxBodyBytes = ([1, 2, 4].includes(configuredBudget) ? configuredBudget : 2) * 1024 * 1024;
+  let retainedBytes = 0;
+  function dropBody(id) {
+    retainedBytes -= responses.get(id)?.bytes || 0;
+    responses.delete(id);
+  }
+  function trimBodies() {
+    while (retainedBytes > maxBodyBytes || responses.size > 48) {
+      const id = responses.keys().next().value;
+      dropBody(id);
+      const entry = entries.get(id);
+      if (entry) {
+        entry.hasBody = false;
+        entry.bodyReason = "Captured body evicted from the memory cache.";
+        record(entry);
+      }
+    }
+  }
   const maxReaders = 6;
   const readers = new Set();
   const waiters = new Set();
-  let observer, scope, timer, nativeFetch = window.fetch;
+  let timer, nativeFetch = window.fetch;
   let enabled = false;
   let sequence = 0;
   let generation = 0;
@@ -303,17 +325,28 @@ function startNetworkCapture() {
     if (!enabled || entry.generation !== generation) return;
     entries.set(entry.id, entry);
     updates.set(entry.id, entry);
+    if (entry.reqBody && !payloads.has(entry.id)) {
+      payloads.set(entry.id, entry);
+      if (payloads.size > 48) {
+        const [id, old] = payloads.entries().next().value;
+        payloads.delete(id);
+        old.reqBody = null;
+        old.requestBodyReason = "Captured payload evicted from the request cache.";
+        updates.set(id, old);
+      }
+    }
     if (entries.size > maxEntries) {
       const oldest = entries.keys().next().value;
       entries.delete(oldest);
-      responses.delete(oldest);
+      dropBody(oldest);
+      payloads.delete(oldest);
       updates.delete(oldest);
       evicted.add(oldest);
     }
     if (timer == null) timer = setTimeout(deliver, 90);
   }
 
-  function snapshotEntry({ generation, matched, ...entry }) { return entry; }
+  function snapshotEntry({ generation, matched, epoch, ...entry }) { return entry; }
   function deliver() {
     timer = null;
     const batch = [...updates.values()].map(snapshotEntry);
@@ -323,16 +356,17 @@ function startNetworkCapture() {
     if (batch.length || removed.length) notify({ action: "netBatch", entries: batch, removed });
   }
 
-  function start(url, method, type, started, data = {}) {
-    const target = new URL(url, document.baseURI);
+  function start(url, method, type, started, data = {}, realm = window) {
+    const target = new URL(url, realm.document.baseURI);
     if (!["http:", "https:", "ws:", "wss:"].includes(target.protocol)) return null;
-    const t0 = performance.timeOrigin + started;
+    const t0 = realm.performance.timeOrigin + started;
     const entry = {
       id: `${performance.timeOrigin}:${++sequence}`, generation, url: target.href,
-      method, type, t0, size: null, status: null, pending: true,
-      originUrl: location.href, thirdParty: target.host !== location.host, ...data,
+      method, type, t0, epoch: realm.performance.timeOrigin, size: null, status: null, pending: true,
+      originUrl: realm.location.href, thirdParty: target.origin !== realm.location.origin,
+      source: ({ fetch: "Fetch", xhr: "XMLHttpRequest", ws: "WebSocket", sse: "EventSource", beacon: "sendBeacon", form: "Form submit event" })[type], ...data,
     };
-    if (type === "xhr" || type === "fetch") remember(entry, target.href);
+    if (["xhr", "fetch", "beacon"].includes(type)) remember(entry, target.href);
     record(entry);
     return entry;
   }
@@ -357,28 +391,44 @@ function startNetworkCapture() {
     return object == null ? undefined : Object.getOwnPropertyDescriptor(object, name)?.value;
   }
 
-  function headerInput(value) {
-    if (value instanceof Headers) return headerList(value);
-    if (!value || Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) return null;
+  function headerInput(value, realm) {
+    if (value instanceof realm.Headers) return headerList(value);
+    if (Array.isArray(value)) {
+      const pairs = Object.getOwnPropertyDescriptors(value);
+      const rows = [];
+      for (let i = 0; i < Math.min(value.length, 100); i++) {
+        const pair = pairs[i]?.value;
+        if (!Array.isArray(pair) || pair.length !== 2) return null;
+        const name = dataProperty(pair, "0"), text = dataProperty(pair, "1");
+        if (typeof name !== "string" || typeof text !== "string") return null;
+        rows.push([name, text]);
+      }
+      return headerList(new realm.Headers(rows));
+    }
+    if (!value || Object.getPrototypeOf(value) !== realm.Object.prototype && Object.getPrototypeOf(value) !== null) return null;
     const entries = Object.entries(Object.getOwnPropertyDescriptors(value));
     if (entries.some(([, descriptor]) => descriptor.enumerable && typeof descriptor.value !== "string")) return null;
     return headerList(new Headers(Object.fromEntries(entries.filter(([, descriptor]) => descriptor.enumerable)
       .map(([name, descriptor]) => [name, descriptor.value]))));
   }
 
-  function requestBody(body) {
-    if (body instanceof FormData) {
+  function requestBody(body, realm) {
+    if (body instanceof realm.FormData) {
       const data = Object.create(null);
       let length = 0;
       for (const [name, value] of FormData.prototype.entries.call(body)) {
         if (length >= bodyLimit) break;
-        const text = typeof value === "string" ? value.slice(0, 4096) : "[file: " + value.name + "]";
+        const text = typeof value === "string" ? value.slice(0, 4096) : "[file: " + value.name.slice(0, 4096) + "]";
         (data[name] ||= []).push(text);
         length += name.length + text.length;
       }
       return { kind: "form", data, truncated: length >= bodyLimit };
     }
-    if (body instanceof URLSearchParams) body = URLSearchParams.prototype.toString.call(body);
+    if (realm.ArrayBuffer?.isView(body) || realm.ArrayBuffer && body instanceof realm.ArrayBuffer ||
+        realm.Blob && body instanceof realm.Blob) {
+      return { kind: "binary", data: "Binary payload · " + (body.byteLength ?? body.size) + " bytes" };
+    }
+    if (body instanceof realm.URLSearchParams) body = URLSearchParams.prototype.toString.call(body);
     if (typeof body === "string") {
       return { kind: "raw", data: body.slice(0, bodyLimit), truncated: body.length > bodyLimit };
     }
@@ -387,28 +437,45 @@ function startNetworkCapture() {
 
   function saveBody(entry, body, truncated) {
     if (!enabled || entry.generation !== generation || !entries.has(entry.id)) return;
-    if (!responses.has(entry.id) && responses.size >= maxBodies) {
-      const oldest = responses.keys().next().value;
-      responses.delete(oldest);
-      const previous = entries.get(oldest);
-      if (previous) { previous.hasBody = false; previous.bodyReason = "The captured body was evicted from the in-memory cache."; record(previous); }
-    }
-    responses.set(entry.id, { body, mime: entry.mime, note: truncated ? "Showing the first 128 KiB of this response." : "" });
+    dropBody(entry.id);
+    const bytes = body.length * 2;
+    retainedBytes += bytes;
+    responses.set(entry.id, { body, bytes, mime: entry.mime, note: truncated ? "Body preview truncated at the capture limit." : "" });
     entry.hasBody = true;
     record(entry);
+    trimBodies();
   }
 
   function captureTextResponse(entry, response) {
     if (!enabled || entry.generation !== generation || !entries.has(entry.id)) return;
+    if (!response.body) {
+      if (!entry.opaque) { entry.bodyReason = "Response has no body."; record(entry); }
+      return;
+    }
     // Avoid teeing event streams, unknown live streams, and too many concurrent bodies.
-    if (!/^(text\/(?!event-stream)|application\/(?:[^;]+\+)?(?:json|xml)\b|application\/(?:java|ecma)script\b)/i.test(entry.mime || "")) return;
-    if (!response.body) return;
+    if (!/^(text\/(?!event-stream)|application\/(?:[^;]+\+)?(?:json|xml)\b|application\/(?:java|ecma)script\b)/i.test(entry.mime || "")) {
+      entry.bodyReason = entry.opaque ? "Opaque response restricted by the browser." :
+        "Binary, event-stream, or unknown media type. The original stream was left untouched.";
+      record(entry);
+      return;
+    }
     if (readers.size >= maxReaders) {
       entry.bodyReason = "Body capture was skipped during concurrent requests. Response metadata is available.";
       record(entry);
       return;
     }
-    const reader = response.clone().body.getReader();
+    let reader;
+    try { reader = response.clone().body.getReader(); }
+    catch { entry.bodyReason = "Response stream could not be cloned."; record(entry); return; }
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      if (entries.has(entry.id)) {
+        entry.bodyReason = "Body capture timed out. The application stream was left open.";
+        record(entry);
+      }
+      void reader.cancel().catch(() => {});
+    }, 10000);
     readers.add(reader);
     void (async () => {
       const decoder = new TextDecoder();
@@ -417,38 +484,47 @@ function startNetworkCapture() {
       try {
         while (length < bodyLimit && enabled && entry.generation === generation) {
           const { done, value } = await reader.read();
-          if (done) { saveBody(entry, text + decoder.decode(), false); return; }
+          if (done) { if (!timedOut) saveBody(entry, text + decoder.decode(), false); return; }
           text += decoder.decode(value.subarray(0, bodyLimit - length), { stream: true });
           length += value.length;
         }
         if (length >= bodyLimit) saveBody(entry, text + decoder.decode(), true);
       } catch { /* A cancelled or unreadable body does not affect the page branch. */ }
-      finally { readers.delete(reader); void reader.cancel().catch(() => {}); }
+      finally { clearTimeout(timeout); readers.delete(reader); void reader.cancel().catch(() => {}); }
     })();
   }
 
-  function describeFetch(args, started) {
+  function describeFetch(args, started, realm) {
     const [input, init] = args;
-    const request = input instanceof Request ? input : null;
-    if (!request && typeof input !== "string" && !(input instanceof URL)) return null;
+    const request = input instanceof realm.Request ? input : null;
+    if (!request && typeof input !== "string" && !(input instanceof realm.URL)) return null;
+    const optionsKnown = init == null || Object.getPrototypeOf(init) === null ||
+      Object.getPrototypeOf(init) === realm.Object.prototype;
     const optionHeaders = dataProperty(init, "headers");
     const optionMethod = dataProperty(init, "method");
-    const method = optionMethod === undefined ? (request?.method || "GET") :
-      typeof optionMethod === "string" ? optionMethod.toUpperCase() : "";
-    const reqHeaders = optionHeaders === undefined ? request ? headerList(request.headers) : null : headerInput(optionHeaders);
+    const method = optionsKnown && (init == null || !("method" in init) || optionMethod !== undefined) ?
+      optionMethod === undefined ? (request?.method || "GET") : typeof optionMethod === "string" ? normalizeMethod(optionMethod) : "" : "";
+    const reqHeaders = optionHeaders !== undefined ? headerInput(optionHeaders, realm) :
+      request && (init == null || !("headers" in init)) ? headerList(request.headers) : null;
     const body = dataProperty(init, "body");
+    const bodyKnown = optionsKnown && !request?.body && (init == null || !("body" in init) || Object.getOwnPropertyDescriptor(init, "body") && "value" in Object.getOwnPropertyDescriptor(init, "body")) && body == null;
     return start(request?.url ?? input, method, "fetch", started, {
-      reqHeaders, reqBody: requestBody(body), bodyKnown: body != null || !request?.body,
-    });
+      reqHeaders, reqBody: requestBody(body, realm), bodyKnown,
+      requestBodyReason: request?.body && body == null ? "Request stream left untouched." : null,
+    }, realm);
+  }
+  function normalizeMethod(method) {
+    const upper = method.toUpperCase();
+    return /^(DELETE|GET|HEAD|OPTIONS|POST|PUT)$/.test(upper) ? upper : method;
   }
 
-  function installFetch() {
-    const original = hooks.wrap(window, "fetch", fetch => function (...args) {
+  function installFetch(realm, hooks) {
+    const original = hooks.wrap(realm, "fetch", fetch => function (...args) {
       if (!enabled) return Reflect.apply(fetch, this, args);
-      const started = performance.now();
+      const started = realm.performance.now();
       const promise = Reflect.apply(fetch, this, args);
       let entry;
-      try { entry = describeFetch(args, started); } catch { /* Page fetch is authoritative. */ }
+      try { entry = describeFetch(args, started, realm); } catch { /* Page fetch is authoritative. */ }
       if (!entry) return promise;
       // Forward the original rejection to the returned promise, preserving normal
       // unhandledrejection behavior for callers that do not attach a handler.
@@ -456,12 +532,12 @@ function startNetworkCapture() {
         try {
           const finalUrl = response.url || null;
           if (finalUrl && finalUrl !== entry.url) remember(entry, finalUrl);
-          const ready = performance.timeOrigin + performance.now();
+          const ready = realm.performance.timeOrigin + realm.performance.now();
           finish(entry, {
             status: response.status || null, statusText: response.statusText,
             tHeaders: entry.tHeaders ?? ready, observedHeaders: ready,
             resHeaders: response.type === "opaque" || response.type === "opaqueredirect" ? null : headerList(response.headers),
-            mime: response.headers.get("content-type"), finalUrl, opaque: /^opaque/.test(response.type),
+            mime: response.headers.get("content-type"), finalUrl, redirected: response.redirected, opaque: /^opaque/.test(response.type),
           });
           captureTextResponse(entry, response);
         } catch { /* Diagnostics must never change fulfillment. */ }
@@ -471,17 +547,17 @@ function startNetworkCapture() {
         throw error;
       });
     });
-    if (original) nativeFetch = original;
+    if (original && realm === window) nativeFetch = original;
   }
 
-  function installXHR() {
-    const xhr = window.XMLHttpRequest?.prototype;
+  function installXHR(realm, hooks, signal) {
+    const xhr = realm.XMLHttpRequest?.prototype;
     if (!xhr) return;
     hooks.wrap(xhr, "open", original => function (...args) {
       const result = Reflect.apply(original, this, args);
       const [method, url] = args;
-      if (enabled && typeof method === "string" && (typeof url === "string" || url instanceof URL)) {
-        try { requests.set(this, { method: method.toUpperCase(), url: new URL(url, document.baseURI).href, reqHeaders: new Map() }); } catch {}
+      if (enabled && typeof method === "string" && (typeof url === "string" || url instanceof realm.URL)) {
+        try { requests.set(this, { method: normalizeMethod(method), url: new URL(url, realm.document.baseURI).href, reqHeaders: new Map() }); } catch {}
       } else requests.delete(this);
       return result;
     });
@@ -501,18 +577,19 @@ function startNetworkCapture() {
       const request = requests.get(this);
       if (!enabled || !request) return Reflect.apply(original, this, args);
       let entry;
-      try { entry = start(request.url, request.method, "xhr", performance.now(), {
-        reqHeaders: headerList(request.reqHeaders), reqBody: requestBody(args[0]),
-      }); } catch { /* Preserve send even with unusual payloads. */ }
+      try { entry = start(request.url, request.method, "xhr", realm.performance.now(), {
+        reqHeaders: headerList(request.reqHeaders), reqBody: /^(GET|HEAD)$/.test(request.method) ? null : requestBody(args[0], realm), bodyKnown: args[0] == null || /^(GET|HEAD)$/.test(request.method),
+      }, realm); } catch { /* Preserve send even with unusual payloads. */ }
       if (!entry) return Reflect.apply(original, this, args);
       const control = new AbortController();
       waiters.add(control);
-      const detach = () => { waiters.delete(control); control.abort(); };
+      const detach = () => { waiters.delete(control); signal.removeEventListener("abort", detach); control.abort(); };
+      signal.addEventListener("abort", detach, { once: true });
       let failure;
       try {
         this.addEventListener("readystatechange", () => {
           if (this.readyState === 2 && entry.tHeaders == null) {
-            entry.tHeaders = performance.timeOrigin + performance.now();
+            entry.tHeaders = realm.performance.timeOrigin + realm.performance.now();
             if (this.responseURL && this.responseURL !== entry.url) remember(entry, this.responseURL);
           }
         }, { signal: control.signal });
@@ -532,13 +609,25 @@ function startNetworkCapture() {
             finish(entry, {
               status: stat, statusText: this.statusText, resHeaders,
               mime: this.getResponseHeader("content-type"), finalUrl: this.responseURL || null,
-              tEnd: entry.tEnd ?? performance.timeOrigin + performance.now(), error: failure,
+              tEnd: entry.tEnd ?? realm.performance.timeOrigin + realm.performance.now(), error: failure,
               observation: "XHR loadend",
             });
-            if (this.responseType === "json" && this.response === null) return;
+            if (this.responseType === "json" && this.response === null) {
+              entry.bodyReason = "XHR returned null; the browser does not distinguish JSON null from a failed parse here.";
+              record(entry);
+              return;
+            }
+            if (["arraybuffer", "blob"].includes(this.responseType) && this.response) {
+              entry.bodyReason = "Binary XHR response (" + (this.response.byteLength ?? this.response.size) + " bytes).";
+              record(entry);
+            }
             const text = this.responseType === "json" ? JSON.stringify(this.response) :
               !this.responseType || this.responseType === "text" ? this.responseText : null;
             if (typeof text === "string") saveBody(entry, text.slice(0, bodyLimit), text.length > bodyLimit);
+            else if (this.responseType === "document") {
+              entry.bodyReason = "XHR exposed a parsed document, not the original response bytes.";
+              record(entry);
+            }
           } catch { /* Safari can withhold fields for network errors. */ }
         }, { once: true, signal: control.signal });
       } catch { detach(); }
@@ -551,29 +640,107 @@ function startNetworkCapture() {
     });
   }
 
-  function installSockets() {
-    hooks.wrap(window, "WebSocket", original => new Proxy(original, {
-      construct(target, args, newTarget) {
-        const socket = Reflect.construct(target, args, newTarget);
-        if (!enabled) return socket;
+  function message(entry, direction, value) {
+    if (!enabled || entry.generation !== generation || !entries.has(entry.id)) return;
+    const frames = entry.frames ||= [];
+    const text = typeof value === "string";
+    frames.push({ direction, at: Date.now(), text: text ? value.slice(0, 512) : null,
+      truncated: text && value.length > 512, bytes: text ? null : value?.size ?? value?.byteLength ?? null });
+    if (frames.length > 16) frames.shift();
+    entry.frameCount = (entry.frameCount || 0) + 1;
+    record(entry);
+  }
+
+  function installChannels(realm, hooks, signal) {
+    const sockets = new WeakMap();
+    const channels = new Set();
+    signal.addEventListener("abort", () => {
+      for (const control of channels) control.abort();
+      channels.clear();
+    }, { once: true });
+    for (const [name, type] of [["WebSocket", "ws"], ["EventSource", "sse"]]) {
+      hooks.wrap(realm, name, original => new Proxy(original, {
+        construct(target, args, newTarget) {
+          const channel = Reflect.construct(target, args, newTarget);
+          if (!enabled) return channel;
+          try {
+            const entry = start(channel.url, type === "sse" ? "GET" : "", type, realm.performance.now(), {}, realm);
+            if (!entry) return channel;
+            const control = new AbortController();
+            const detach = () => { control.abort(); channels.delete(control); };
+            if (channels.size >= 64) channels.values().next().value.stop();
+            control.stop = detach;
+            channels.add(control);
+            sockets.set(channel, { entry, detach, signal: control.signal });
+            const options = { signal: control.signal };
+            channel.addEventListener("open", () => finish(entry, { observedState: "Open",
+              protocol: type === "ws" ? channel.protocol || null : null }), options);
+            channel.addEventListener("message", event => message(entry, "Incoming", event.data), options);
+            channel.addEventListener("error", () => finish(entry, {
+              observedState: type === "sse" && channel.readyState === 0 ? "Reconnecting" : "Connection error",
+            }), options);
+            if (type === "ws") channel.addEventListener("close", event => {
+              finish(entry, { observedState: "Closed", closeCode: event.code });
+              detach();
+            }, { once: true, signal: control.signal });
+          } catch {}
+          return channel;
+        },
+      }));
+    }
+    if (realm.WebSocket?.prototype) hooks.wrap(realm.WebSocket.prototype, "send", original => function (...args) {
+      const wasOpen = sockets.has(this) && this.readyState === 1;
+      const result = Reflect.apply(original, this, args);
+      try { if (wasOpen && !sockets.get(this).signal.aborted) message(sockets.get(this).entry, "Outgoing", args[0]); } catch {}
+      return result;
+    });
+    if (realm.EventSource?.prototype) hooks.wrap(realm.EventSource.prototype, "close", original => function (...args) {
+      const result = Reflect.apply(original, this, args);
+      try { const state = sockets.get(this); if (state) { finish(state.entry, { observedState: "Closed" }); state.detach(); } } catch {}
+      return result;
+    });
+  }
+
+  function installPageSends(realm, hooks, signal) {
+    const proto = realm.Navigator?.prototype;
+    if (proto) hooks.wrap(proto, "sendBeacon", original => function (...args) {
+      const started = realm.performance.now();
+      const result = Reflect.apply(original, this, args);
+      try {
+        if (typeof args[0] === "string" || args[0] instanceof realm.URL) {
+          const entry = start(args[0], "POST", "beacon", started, {
+            reqBody: requestBody(args[1], realm), bodyKnown: args[1] == null,
+          }, realm);
+          if (entry) finish(entry, { observedState: result ? "Queued by browser" : "Browser did not queue beacon" });
+        }
+      } catch {}
+      return result;
+    });
+    function observeForm(form, submitter, state) {
+      let method = (submitter?.getAttribute("formmethod") || form.method).toUpperCase();
+      if (method === "DIALOG") return;
+      if (!["POST", "GET"].includes(method)) method = "GET";
+      const url = submitter?.hasAttribute("formaction") ? submitter.formAction : form.action;
+      const entry = start(url, method, "form", realm.performance.now(), { requestBodyReason:
+        "Form intent only; the final submitted fields and URL are not exposed without rebuilding the submission.",
+      }, realm);
+      if (entry) finish(entry, { observedState: state });
+    }
+    hooks.wrap(realm.HTMLFormElement.prototype, "submit", original => function (...args) {
+      const result = Reflect.apply(original, this, args);
+      try { observeForm(this, null, "Native submit() called"); } catch {}
+      return result;
+    });
+    realm.document.addEventListener("submit", event => {
+      const form = event.target;
+      if (!(form instanceof realm.HTMLFormElement)) return;
+      queueMicrotask(() => {
         try {
-          const entry = start(socket.url, "", "ws", performance.now());
-          if (!entry) return socket;
-          const control = new AbortController();
-          waiters.add(control);
-          const complete = (observedState, error) => {
-            waiters.delete(control);
-            control.abort();
-            finish(entry, { observedState, error });
-          };
-          const opts = { once: true, signal: control.signal };
-          socket.addEventListener("open", () => complete("Connection opened"), opts);
-          socket.addEventListener("error", () => complete("Connection failed", "WebSocket failed"), opts);
-          socket.addEventListener("close", () => complete("Connection closed before open"), opts);
-        } catch { /* Diagnostics do not affect socket construction. */ }
-        return socket;
-      },
-    }));
+          if (signal.aborted) return;
+          observeForm(form, event.submitter, event.defaultPrevented ? "Submission canceled" : "Submission event observed");
+        } catch {}
+      });
+    }, { capture: true, signal });
   }
 
   function typeOf(item, target) {
@@ -592,16 +759,15 @@ function startNetworkCapture() {
     return "other";
   }
 
-  function resource(item) {
+  function resource(item, realm) {
     if (!enabled || !/^https?:/.test(item.name) || item.entryType === "navigation" && !item.responseEnd) return;
     const url = new URL(item.name);
     const type = typeOf(item, url);
-    const epoch = performance.timeOrigin;
+    const epoch = realm.performance.timeOrigin;
     const t0 = epoch + item.startTime;
-    const id = `timing:${epoch}:${item.startTime}:${item.responseEnd}:${item.name}`;
-    if (observed.has(id)) return;
-    if (observed.size >= 3000) observed.delete(observed.values().next().value);
-    observed.add(id);
+    if (observed.has(item)) return;
+    observed.add(item);
+    const id = `timing:${epoch}:${++sequence}`;
     const timingAccess = item.entryType === "navigation" || item.responseStart > 0 || item.transferSize > 0;
     const measures = {
       tSend: item.requestStart > 0 ? epoch + item.requestStart : null,
@@ -611,26 +777,77 @@ function startNetworkCapture() {
       status: item.responseStatus > 0 ? item.responseStatus : null,
       size: timingAccess || item.deliveryType === "cache" ? item.transferSize ?? null : null,
       encodedSize: timingAccess ? item.encodedBodySize ?? null : null,
+      decodedSize: timingAccess ? item.decodedBodySize ?? null : null,
+      mime: item.contentType || null,
       protocol: item.nextHopProtocol || null, fromCache: item.deliveryType === "cache",
-      source: "Resource Timing",
+      timingSource: "Resource Timing", serviceWorker: item.workerStart > 0,
     };
-    const recent = (matches.get(url.href) || []).filter(candidate => !candidate.matched &&
+    const recent = (matches.get(url.href) || []).filter(candidate => !candidate.matched && candidate.epoch === epoch &&
       candidate.generation === generation && candidate.type === type && entries.has(candidate.id));
     const nearest = recent.reduce((best, candidate) =>
       !best || Math.abs(candidate.t0 - t0) < Math.abs(best.t0 - t0) ? candidate : best, null);
-    if ((type === "fetch" || type === "xhr") && nearest && Math.abs(nearest.t0 - t0) < 35) {
+    if (nearest && Math.abs(nearest.t0 - t0) < 35) {
       nearest.matched = true;
-      for (const [key, value] of Object.entries(measures)) if (value != null) nearest[key] = value;
+      for (const [key, value] of Object.entries(measures)) if (value != null && (key !== "status" || nearest.status == null)) nearest[key] = value;
       record(nearest);
       return;
     }
     record({ id, generation, url: url.href, method: "", type, t0, ...measures, pending: false,
-      originUrl: location.href, thirdParty: url.origin !== location.origin });
+      originUrl: realm.location.href, thirdParty: url.origin !== realm.location.origin,
+      source: item.startTime < captureStartedAt && realm === window ? "Historical Resource Timing" : "Resource Timing",
+      bodyReason: "Resource Timing exposes metadata only; no original response body." });
   }
 
-  function scanTiming() {
-    for (const item of performance.getEntriesByType("navigation")) resource(item);
-    for (const item of performance.getEntriesByType("resource")) resource(item);
+  function attachRealm(realm, doc, frame) {
+    const hooks = createMethodHooks();
+    const control = new AbortController();
+    const collect = item => { try { resource(item, realm); } catch {} };
+    const scan = () => {
+      for (const type of ["navigation", "resource"]) realm.performance.getEntriesByType(type).forEach(collect);
+    };
+    let observer, treeObserver;
+    realms.set(doc, { frame, stop() { control.abort(); hooks.restore(); observer?.disconnect(); treeObserver?.disconnect(); } });
+    installFetch(realm, hooks);
+    installXHR(realm, hooks, control.signal);
+    installChannels(realm, hooks, control.signal);
+    installPageSends(realm, hooks, control.signal);
+    scan();
+    realm.addEventListener("load", scan, { once: true, signal: control.signal });
+    doc.addEventListener("load", event => {
+      if (event.target?.localName === "iframe") scheduleFrameScan();
+    }, { capture: true, signal: control.signal });
+    try {
+      observer = new realm.PerformanceObserver(list => list.getEntries().forEach(collect));
+      observer.observe({ type: "resource", buffered: true });
+    } catch {}
+    treeObserver = new MutationObserver(records => {
+      if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(node =>
+        node.nodeType === 1 && (node.localName === "iframe" || node.querySelector("iframe"))))) scheduleFrameScan();
+    });
+    treeObserver.observe(doc, { childList: true, subtree: true });
+  }
+
+  function scanFrames(doc = document) {
+    for (const frame of doc.querySelectorAll("iframe")) {
+      try {
+        const child = frame.contentDocument;
+        if (!child || !frame.contentWindow) continue;
+        if (!realms.has(child)) attachRealm(frame.contentWindow, child, frame);
+        scanFrames(child);
+      } catch { /* Cross-origin and sandboxed frames are deliberately inaccessible. */ }
+    }
+  }
+  function scheduleFrameScan() {
+    if (frameScanTimer != null || !enabled) return;
+    frameScanTimer = setTimeout(() => {
+      frameScanTimer = null;
+      for (const [doc, state] of realms) {
+        if (state.frame && (!state.frame.isConnected || state.frame.contentDocument !== doc)) {
+          state.stop(); realms.delete(doc);
+        }
+      }
+      scanFrames();
+    }, 100);
   }
 
   const saved = readSession(preservedNetworkKey, []);
@@ -650,27 +867,23 @@ function startNetworkCapture() {
     preservable: () => [...entries.values()].slice(-250).map(({ id, url, method, type, t0, status, size, dur }) =>
       ({ id, url: maskURL(url, true), method, type, t0, status, size, dur })),
     body: id => responses.get(id),
-    clear() { generation++; entries.clear(); responses.clear(); updates.clear(); evicted.clear(); matches.clear(); },
+    setBodyBudget(mib) {
+      if (![1, 2, 4].includes(mib)) return;
+      maxBodyBytes = mib * 1024 * 1024;
+      trimBodies();
+    },
+    clear() { generation++; entries.clear(); responses.clear(); payloads.clear(); retainedBytes = 0; updates.clear(); evicted.clear(); matches.clear(); },
     setEnabled(value) {
       if (enabled === value) return;
       enabled = value;
       if (value) {
-        scope = new AbortController();
-        installFetch();
-        installXHR();
-        installSockets();
-        scanTiming();
-        if (document.readyState !== "complete") {
-          addEventListener("load", () => setTimeout(scanTiming, 0), { once: true, signal: scope.signal });
-        }
-        try {
-          observer = new PerformanceObserver(list => list.getEntries().forEach(resource));
-          observer.observe({ type: "resource", buffered: true });
-        } catch {}
+        attachRealm(window, document);
+        scanFrames();
       } else {
-        hooks.restore();
-        observer?.disconnect();
-        scope?.abort();
+        for (const state of realms.values()) state.stop();
+        realms.clear();
+        clearTimeout(frameScanTimer);
+        frameScanTimer = null;
         for (const control of waiters) control.abort();
         waiters.clear();
         for (const reader of readers) void reader.cancel().catch(() => {});
@@ -7857,7 +8070,7 @@ function mountPanel() {
 /* Glow panel, adapted from MobiDevTools 4.5.2 (MIT). */
 (function () {
   "use strict";
-  const MDT_VERSION = "4.5.9";
+  const MDT_VERSION = "4.5.10";
   const PANEL_T0 = Date.now();
 
   /* ═══════════════════════════════════════════════════════════
@@ -9011,9 +9224,26 @@ domSide.appendChild(listenersBody);
   maskButton.addEventListener("click", () => { setMask(!SET.maskCredentials); saveSettings(); });
   netTB.appendChild(maskButton);
   const netExp = el("button","mdt-tbtn"); netExp.title="Export HAR"; netExp.appendChild(svg(["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4","M7 10l5 5 5-5","M12 15V3"])); netExp.addEventListener("click",exportHAR); netTB.appendChild(netExp);
+  const bodyBudget = el("select", "mdt-chip");
+  bodyBudget.setAttribute("aria-label", "Response body cache limit");
+  bodyBudget.title = "Response body cache limit";
+  for (const size of [1, 2, 4]) {
+    const option = el("option");
+    option.value = String(size);
+    option.textContent = size + " MiB bodies";
+    bodyBudget.append(option);
+  }
+  const savedBudget = readSession("glow:network-body-budget", 2);
+  bodyBudget.value = [1, 2, 4].includes(savedBudget) ? String(savedBudget) : "2";
+  modules.network.setBodyBudget(Number(bodyBudget.value));
+  bodyBudget.addEventListener("change", () => {
+    modules.network.setBodyBudget(Number(bodyBudget.value));
+    writeSession("glow:network-body-budget", Number(bodyBudget.value));
+  });
+  netTB.appendChild(bodyBudget);
   pNetwork.appendChild(netTB);
   const netChips = el("div","mdt-toolbar mdt-net-chips");
-  [["all","All"],["xhr","Fetch/XHR"],["doc","Doc"],["css","CSS"],["script","JS"],["font","Font"],["img","Img"],["media","Media"],["ws","WS"],["other","Other"]].forEach(function(p){
+  [["all","All"],["xhr","Fetch/XHR"],["doc","Doc"],["css","CSS"],["script","JS"],["font","Font"],["img","Img"],["media","Media"],["ws","WS"],["sse","SSE"],["beacon","Beacon"],["form","Form"],["other","Other"]].forEach(function(p){
     const b = el("button","mdt-chip"+(p[0]==="all"?" on":"")); b.textContent=p[1]; b.dataset.t=p[0];
     b.addEventListener("click",function(){ ST.netTypeFilter=p[0]; netChips.querySelectorAll(".mdt-chip").forEach(function(x){ x.classList.toggle("on",x.dataset.t===p[0]); }); _netNeedFull=true; renderNet(); });
     netChips.appendChild(b);
@@ -11174,7 +11404,7 @@ function closeDevTools(silent) {
         networkDisplayCache.delete(entry);
         _netDirty.add(entry);
       }
-      if (entry.historical) continue;
+      if (entry.historical || closed) continue;
       if (!entry.pending && !entry._logged) {
         const display = networkDisplay(entry);
         const kind = entry.type === "xhr" || entry.type === "fetch";
@@ -11208,7 +11438,7 @@ function closeDevTools(silent) {
     const tf = ST.netTypeFilter;
     if (tf !== "all") {
       if (tf === "xhr") { if (n.type !== "xhr" && n.type !== "fetch") return false; }
-      else if (tf === "other") { if (["xhr","fetch","script","css","img","doc","font","media","ws"].indexOf(n.type) >= 0) return false; }
+      else if (tf === "other") { if (["xhr","fetch","script","css","img","doc","font","media","ws","sse","beacon","form"].indexOf(n.type) >= 0) return false; }
       else if (n.type !== tf) return false;
     }
     if (!_netTokens.length) return true;
@@ -11217,10 +11447,11 @@ function closeDevTools(silent) {
       if (!tok) return true;
       let neg = false; if (tok[0] === "-" && tok.length > 1) { neg = true; tok = tok.slice(1); }
       let ok;
-      const m = /^(status-code|status|method|domain|mime-type|larger-than):(.+)$/.exec(tok);
+      const m = /^(status-code|status|method|domain|mime-type|larger-than|source):(.+)$/.exec(tok);
       if (m) {
         const v = m[2];
         if (m[1] === "status" || m[1] === "status-code") ok = /^[1-5]xx$/.test(v) ? String(n.status ?? "").startsWith(v[0]) : String(n.status ?? (n.error ? "error" : n.pending ? "pending" : "unavailable")) === v;
+        else if (m[1] === "source") ok = [n.source, n.timingSource].filter(Boolean).join(" ").toLowerCase().includes(v);
         else if (m[1] === "method") ok = n.method.toLowerCase() === v;
         else if (m[1] === "domain") { try { ok = new URL(n.url).hostname.indexOf(v.replace(/^\*\.?/, "")) >= 0; } catch (x) { ok = false; } }
         else if (m[1] === "mime-type") ok = (n.mime || "").toLowerCase().includes(v);
@@ -11372,12 +11603,16 @@ function closeDevTools(silent) {
     const bar = el("div", "mdt-net-actions");
     [["Copy URL", function () { return n.url; }], ["Copy as cURL", function () { return asCurl(n); }], ["Copy as fetch", function () { return asFetch(n); }]].forEach(function (a) {
       const b = el("button", "mdt-chip"); b.textContent = a[0];
-      if (a[0] !== "Copy URL" && (!n.method || !/^https?:/.test(n.url))) {
+      if (a[0] !== "Copy URL" && (!n.method || !/^https?:/.test(n.url) || ["beacon", "form", "sse"].includes(n.type))) {
         b.disabled = true;
         b.title = "Safari did not expose a reproducible HTTP request.";
       }
       b.addEventListener("click", async () => {
-        if (await copyText(a[1]())) {
+        const incomplete = a[0] !== "Copy URL" && (n.reqHeaders == null ||
+          n.reqBody?.truncated || n.reqBody?.kind === "form" || !n.reqBody && !n.bodyKnown || n.reqBody?.kind === "binary");
+        const prefix = incomplete ? (a[0] === "Copy as cURL" ? "# " : "// ") +
+          "Partial capture. Some headers or payload data may be omitted.\n" : "";
+        if (await copyText(prefix + a[1]())) {
           b.textContent = "✓ Copied";
           setTimeout(() => { b.textContent = a[0]; }, 1100);
         }
@@ -11390,9 +11625,24 @@ function closeDevTools(silent) {
     bar.appendChild(cl);
     netDetBody.appendChild(bar);
 
-    if (tab === "headers") {
+    if ((tab === "payload" || tab === "response" || tab === "preview") && ["ws", "sse"].includes(n.type)) {
+      const direction = tab === "payload" ? "Outgoing" : "Incoming";
+      dsec(direction + " messages");
+      if (n.frameCount > n.frames?.length) note("Showing the latest retained messages.");
+      const frames = (n.frames || []).filter(frame => frame.direction === direction);
+      for (const frame of frames) drow(new Date(frame.at).toLocaleTimeString(),
+        frame.text == null ? "Binary or non-text message" + (frame.bytes == null ? "" : " · " + frame.bytes + " bytes") :
+          frame.text + (frame.truncated ? " …" : ""));
+      if (!frames.length) note("No " + direction.toLowerCase() + " messages captured.");
+    } else if (tab === "headers") {
       dsec("General");
       drow("Request URL", n.url);
+      drow("Capture source", [n.source, n.timingSource].filter(Boolean).join(" + ") || "Unavailable");
+      if (n.serviceWorker) drow("Service worker", "Involved (Resource Timing)");
+      if (n.closeCode != null) drow("WebSocket close code", String(n.closeCode));
+      if (n.redirected) drow("Redirect", "Followed by the browser");
+      if (n.source?.includes("Timing")) note("Timing-only record. Request method, headers, and original bodies were not exposed.");
+      if (["ws", "sse", "beacon", "form"].includes(n.type)) note("Page API observation. Handshake or delivery status may be unavailable.");
       drow("Request Method", n.method || "Unavailable");
       if (n.finalUrl && n.finalUrl !== n.url) drow("Final URL", n.finalUrl);
       if (n.protocol) drow("Protocol", n.protocol);
@@ -11424,9 +11674,9 @@ function closeDevTools(silent) {
         } else if (n.reqBody.kind === "raw") {
           dsec("Request Payload" + (n.reqBody.truncated ? " (truncated)" : ""));
           showTextBody(n.reqBody.data, hdrVal(n.reqHeaders, "content-type"));
-        } else note("Request body unavailable: " + n.reqBody.data);
+        } else note(n.reqBody.data);
       }
-      if (!n.reqBody) note(n.bodyKnown && !any ? "No payload was supplied." : "No request body was captured.");
+      if (!n.reqBody) note(n.bodyKnown ? "No request body was supplied." : n.requestBodyReason || "No request body was captured.");
     } else if (tab === "response" || tab === "preview") {
       const current = () => ST.netSel === entry && ST.netDetTab === tab && revision === detailRevision;
       function showResponse(response) {
@@ -11451,7 +11701,7 @@ function closeDevTools(silent) {
         note(n.bodyReason || (n.pending ? "Waiting for the response." : "The original body is unavailable."));
         const image = tab === "preview" && (n.type === "img" || /^image\//i.test(n.mime || ""));
         if (!n.historical && !n.pending && !n.opaque && /^https?:/.test(entry.url) &&
-            (n.method === "GET" || !n.method && !["xhr", "fetch", "ws"].includes(n.type))) {
+            (n.method === "GET" || !n.method && !["xhr", "fetch", "ws", "sse", "beacon", "form"].includes(n.type))) {
           const load = el("button", "mdt-chip");
           load.textContent = image ? "Load image preview" : "Load resource again";
           let failure;
@@ -11584,10 +11834,15 @@ function closeDevTools(silent) {
             Object.entries(n.reqBody.data).flatMap(([name, values]) => values.map(value => ({ name, value }))) } :
             n.reqBody?.kind === "raw" ? { mimeType: hdrVal(n.reqHeaders, "content-type"), text: body } : undefined },
         response: { status: n.status ?? 0, statusText: statusText(n), httpVersion, headers: n.resHeaders || [],
-          cookies: [], content: { size: n.encodedSize ?? -1, mimeType: n.mime || "", text },
+          cookies: [], content: { size: n.decodedSize ?? -1, mimeType: n.mime || "", text },
           redirectURL: hdrVal(n.resHeaders, "location"), headersSize: -1, bodySize: n.encodedSize ?? -1 },
         cache: {}, timings: { send: -1, wait, receive },
-        _glow: { methodUnavailable: !n.method, statusUnavailable: n.status == null, source: n.source || n.type, transferSize: n.size },
+        _glow: { methodUnavailable: !n.method, statusUnavailable: n.status == null, source: n.source || n.type, timingSource: n.timingSource, transferSize: n.size,
+          requestHeadersUnavailable: n.reqHeaders == null, responseHeadersUnavailable: n.resHeaders == null,
+          requestBodyState: n.reqBody ? (n.reqBody.truncated ? "truncated" : "captured") : n.bodyKnown ? "empty" : "unavailable",
+          responseBodyState: response ? (response.note ? "truncated" : "captured") : "unavailable",
+          requestBodyReason: n.requestBodyReason, responseBodyReason: n.bodyReason,
+          observation: n.observedState, serviceWorker: n.serviceWorker, frames: n.frames },
       };
     });
     dlText("glow-" + location.hostname + ".har", JSON.stringify({
@@ -16323,7 +16578,6 @@ function stopCapture() {
   hooksEnabled = false;
   stopNavigation?.();
   stopNavigation = null;
-  modules.network?.setEnabled(false);
   modules.vitals?.stop();
   modules.__MDT_HOOKS__?.stop();
 }
@@ -16367,6 +16621,8 @@ function openGlowFromMenu(intent) {
   notify({ action: "openFromMenu", intent });
 }
 
+startNetworkCapture();
+modules.network.setEnabled(true);
 installLauncher();
 const savedVisibility = readSession(sessionKey, null);
 if (savedVisibility === "open" || savedVisibility === "collapsed") activate(savedVisibility);

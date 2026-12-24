@@ -24,7 +24,6 @@ function stopCapture() {
   hooksEnabled = false;
   stopNavigation?.();
   stopNavigation = null;
-  modules.network?.setEnabled(false);
   modules.vitals?.stop();
   modules.__MDT_HOOKS__?.stop();
 }
@@ -68,6 +67,8 @@ function openGlowFromMenu(intent) {
   notify({ action: "openFromMenu", intent });
 }
 
+startNetworkCapture();
+modules.network.setEnabled(true);
 installLauncher();
 const savedVisibility = readSession(sessionKey, null);
 if (savedVisibility === "open" || savedVisibility === "collapsed") activate(savedVisibility);

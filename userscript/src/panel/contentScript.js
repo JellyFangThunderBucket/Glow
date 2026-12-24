@@ -1,7 +1,7 @@
 /* Glow panel, adapted from MobiDevTools 4.5.2 (MIT). */
 (function () {
   "use strict";
-  const MDT_VERSION = "4.5.9";
+  const MDT_VERSION = "4.5.10";
   const PANEL_T0 = Date.now();
 
   /* ═══════════════════════════════════════════════════════════
@@ -1155,9 +1155,26 @@ domSide.appendChild(listenersBody);
   maskButton.addEventListener("click", () => { setMask(!SET.maskCredentials); saveSettings(); });
   netTB.appendChild(maskButton);
   const netExp = el("button","mdt-tbtn"); netExp.title="Export HAR"; netExp.appendChild(svg(["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4","M7 10l5 5 5-5","M12 15V3"])); netExp.addEventListener("click",exportHAR); netTB.appendChild(netExp);
+  const bodyBudget = el("select", "mdt-chip");
+  bodyBudget.setAttribute("aria-label", "Response body cache limit");
+  bodyBudget.title = "Response body cache limit";
+  for (const size of [1, 2, 4]) {
+    const option = el("option");
+    option.value = String(size);
+    option.textContent = size + " MiB bodies";
+    bodyBudget.append(option);
+  }
+  const savedBudget = readSession("glow:network-body-budget", 2);
+  bodyBudget.value = [1, 2, 4].includes(savedBudget) ? String(savedBudget) : "2";
+  modules.network.setBodyBudget(Number(bodyBudget.value));
+  bodyBudget.addEventListener("change", () => {
+    modules.network.setBodyBudget(Number(bodyBudget.value));
+    writeSession("glow:network-body-budget", Number(bodyBudget.value));
+  });
+  netTB.appendChild(bodyBudget);
   pNetwork.appendChild(netTB);
   const netChips = el("div","mdt-toolbar mdt-net-chips");
-  [["all","All"],["xhr","Fetch/XHR"],["doc","Doc"],["css","CSS"],["script","JS"],["font","Font"],["img","Img"],["media","Media"],["ws","WS"],["other","Other"]].forEach(function(p){
+  [["all","All"],["xhr","Fetch/XHR"],["doc","Doc"],["css","CSS"],["script","JS"],["font","Font"],["img","Img"],["media","Media"],["ws","WS"],["sse","SSE"],["beacon","Beacon"],["form","Form"],["other","Other"]].forEach(function(p){
     const b = el("button","mdt-chip"+(p[0]==="all"?" on":"")); b.textContent=p[1]; b.dataset.t=p[0];
     b.addEventListener("click",function(){ ST.netTypeFilter=p[0]; netChips.querySelectorAll(".mdt-chip").forEach(function(x){ x.classList.toggle("on",x.dataset.t===p[0]); }); _netNeedFull=true; renderNet(); });
     netChips.appendChild(b);
@@ -3318,7 +3335,7 @@ function closeDevTools(silent) {
         networkDisplayCache.delete(entry);
         _netDirty.add(entry);
       }
-      if (entry.historical) continue;
+      if (entry.historical || closed) continue;
       if (!entry.pending && !entry._logged) {
         const display = networkDisplay(entry);
         const kind = entry.type === "xhr" || entry.type === "fetch";
@@ -3352,7 +3369,7 @@ function closeDevTools(silent) {
     const tf = ST.netTypeFilter;
     if (tf !== "all") {
       if (tf === "xhr") { if (n.type !== "xhr" && n.type !== "fetch") return false; }
-      else if (tf === "other") { if (["xhr","fetch","script","css","img","doc","font","media","ws"].indexOf(n.type) >= 0) return false; }
+      else if (tf === "other") { if (["xhr","fetch","script","css","img","doc","font","media","ws","sse","beacon","form"].indexOf(n.type) >= 0) return false; }
       else if (n.type !== tf) return false;
     }
     if (!_netTokens.length) return true;
@@ -3361,10 +3378,11 @@ function closeDevTools(silent) {
       if (!tok) return true;
       let neg = false; if (tok[0] === "-" && tok.length > 1) { neg = true; tok = tok.slice(1); }
       let ok;
-      const m = /^(status-code|status|method|domain|mime-type|larger-than):(.+)$/.exec(tok);
+      const m = /^(status-code|status|method|domain|mime-type|larger-than|source):(.+)$/.exec(tok);
       if (m) {
         const v = m[2];
         if (m[1] === "status" || m[1] === "status-code") ok = /^[1-5]xx$/.test(v) ? String(n.status ?? "").startsWith(v[0]) : String(n.status ?? (n.error ? "error" : n.pending ? "pending" : "unavailable")) === v;
+        else if (m[1] === "source") ok = [n.source, n.timingSource].filter(Boolean).join(" ").toLowerCase().includes(v);
         else if (m[1] === "method") ok = n.method.toLowerCase() === v;
         else if (m[1] === "domain") { try { ok = new URL(n.url).hostname.indexOf(v.replace(/^\*\.?/, "")) >= 0; } catch (x) { ok = false; } }
         else if (m[1] === "mime-type") ok = (n.mime || "").toLowerCase().includes(v);
@@ -3516,12 +3534,16 @@ function closeDevTools(silent) {
     const bar = el("div", "mdt-net-actions");
     [["Copy URL", function () { return n.url; }], ["Copy as cURL", function () { return asCurl(n); }], ["Copy as fetch", function () { return asFetch(n); }]].forEach(function (a) {
       const b = el("button", "mdt-chip"); b.textContent = a[0];
-      if (a[0] !== "Copy URL" && (!n.method || !/^https?:/.test(n.url))) {
+      if (a[0] !== "Copy URL" && (!n.method || !/^https?:/.test(n.url) || ["beacon", "form", "sse"].includes(n.type))) {
         b.disabled = true;
         b.title = "Safari did not expose a reproducible HTTP request.";
       }
       b.addEventListener("click", async () => {
-        if (await copyText(a[1]())) {
+        const incomplete = a[0] !== "Copy URL" && (n.reqHeaders == null ||
+          n.reqBody?.truncated || n.reqBody?.kind === "form" || !n.reqBody && !n.bodyKnown || n.reqBody?.kind === "binary");
+        const prefix = incomplete ? (a[0] === "Copy as cURL" ? "# " : "// ") +
+          "Partial capture. Some headers or payload data may be omitted.\n" : "";
+        if (await copyText(prefix + a[1]())) {
           b.textContent = "✓ Copied";
           setTimeout(() => { b.textContent = a[0]; }, 1100);
         }
@@ -3534,9 +3556,24 @@ function closeDevTools(silent) {
     bar.appendChild(cl);
     netDetBody.appendChild(bar);
 
-    if (tab === "headers") {
+    if ((tab === "payload" || tab === "response" || tab === "preview") && ["ws", "sse"].includes(n.type)) {
+      const direction = tab === "payload" ? "Outgoing" : "Incoming";
+      dsec(direction + " messages");
+      if (n.frameCount > n.frames?.length) note("Showing the latest retained messages.");
+      const frames = (n.frames || []).filter(frame => frame.direction === direction);
+      for (const frame of frames) drow(new Date(frame.at).toLocaleTimeString(),
+        frame.text == null ? "Binary or non-text message" + (frame.bytes == null ? "" : " · " + frame.bytes + " bytes") :
+          frame.text + (frame.truncated ? " …" : ""));
+      if (!frames.length) note("No " + direction.toLowerCase() + " messages captured.");
+    } else if (tab === "headers") {
       dsec("General");
       drow("Request URL", n.url);
+      drow("Capture source", [n.source, n.timingSource].filter(Boolean).join(" + ") || "Unavailable");
+      if (n.serviceWorker) drow("Service worker", "Involved (Resource Timing)");
+      if (n.closeCode != null) drow("WebSocket close code", String(n.closeCode));
+      if (n.redirected) drow("Redirect", "Followed by the browser");
+      if (n.source?.includes("Timing")) note("Timing-only record. Request method, headers, and original bodies were not exposed.");
+      if (["ws", "sse", "beacon", "form"].includes(n.type)) note("Page API observation. Handshake or delivery status may be unavailable.");
       drow("Request Method", n.method || "Unavailable");
       if (n.finalUrl && n.finalUrl !== n.url) drow("Final URL", n.finalUrl);
       if (n.protocol) drow("Protocol", n.protocol);
@@ -3568,9 +3605,9 @@ function closeDevTools(silent) {
         } else if (n.reqBody.kind === "raw") {
           dsec("Request Payload" + (n.reqBody.truncated ? " (truncated)" : ""));
           showTextBody(n.reqBody.data, hdrVal(n.reqHeaders, "content-type"));
-        } else note("Request body unavailable: " + n.reqBody.data);
+        } else note(n.reqBody.data);
       }
-      if (!n.reqBody) note(n.bodyKnown && !any ? "No payload was supplied." : "No request body was captured.");
+      if (!n.reqBody) note(n.bodyKnown ? "No request body was supplied." : n.requestBodyReason || "No request body was captured.");
     } else if (tab === "response" || tab === "preview") {
       const current = () => ST.netSel === entry && ST.netDetTab === tab && revision === detailRevision;
       function showResponse(response) {
@@ -3595,7 +3632,7 @@ function closeDevTools(silent) {
         note(n.bodyReason || (n.pending ? "Waiting for the response." : "The original body is unavailable."));
         const image = tab === "preview" && (n.type === "img" || /^image\//i.test(n.mime || ""));
         if (!n.historical && !n.pending && !n.opaque && /^https?:/.test(entry.url) &&
-            (n.method === "GET" || !n.method && !["xhr", "fetch", "ws"].includes(n.type))) {
+            (n.method === "GET" || !n.method && !["xhr", "fetch", "ws", "sse", "beacon", "form"].includes(n.type))) {
           const load = el("button", "mdt-chip");
           load.textContent = image ? "Load image preview" : "Load resource again";
           let failure;
@@ -3728,10 +3765,15 @@ function closeDevTools(silent) {
             Object.entries(n.reqBody.data).flatMap(([name, values]) => values.map(value => ({ name, value }))) } :
             n.reqBody?.kind === "raw" ? { mimeType: hdrVal(n.reqHeaders, "content-type"), text: body } : undefined },
         response: { status: n.status ?? 0, statusText: statusText(n), httpVersion, headers: n.resHeaders || [],
-          cookies: [], content: { size: n.encodedSize ?? -1, mimeType: n.mime || "", text },
+          cookies: [], content: { size: n.decodedSize ?? -1, mimeType: n.mime || "", text },
           redirectURL: hdrVal(n.resHeaders, "location"), headersSize: -1, bodySize: n.encodedSize ?? -1 },
         cache: {}, timings: { send: -1, wait, receive },
-        _glow: { methodUnavailable: !n.method, statusUnavailable: n.status == null, source: n.source || n.type, transferSize: n.size },
+        _glow: { methodUnavailable: !n.method, statusUnavailable: n.status == null, source: n.source || n.type, timingSource: n.timingSource, transferSize: n.size,
+          requestHeadersUnavailable: n.reqHeaders == null, responseHeadersUnavailable: n.resHeaders == null,
+          requestBodyState: n.reqBody ? (n.reqBody.truncated ? "truncated" : "captured") : n.bodyKnown ? "empty" : "unavailable",
+          responseBodyState: response ? (response.note ? "truncated" : "captured") : "unavailable",
+          requestBodyReason: n.requestBodyReason, responseBodyReason: n.bodyReason,
+          observation: n.observedState, serviceWorker: n.serviceWorker, frames: n.frames },
       };
     });
     dlText("glow-" + location.hostname + ".har", JSON.stringify({

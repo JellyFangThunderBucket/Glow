@@ -64,5 +64,6 @@ function maskedNetwork(entry) {
     ...entry, url: maskURL(entry.url), originUrl: maskURL(entry.originUrl),
     finalUrl: maskURL(entry.finalUrl), reqHeaders: maskHeaders(entry.reqHeaders),
     resHeaders: maskHeaders(entry.resHeaders), reqBody,
+    frames: entry.frames?.map(frame => ({ ...frame, text: frame.text == null ? null : maskedValue })),
   };
 }

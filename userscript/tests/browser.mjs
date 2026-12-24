@@ -49,7 +49,7 @@ const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content
 <section id="wide">${Array.from({ length: 2200 }, (_, i) => "<span id='child-" + i + "'>Item " + i + "</span>").join("")}</section>
 </main><script src="/app.js"></script>`;
 
-async function setup(url = "https://glow.test/normal", storageState) {
+async function setup(url = "https://glow.test/normal", storageState, configure) {
   const page = await browser.newPage({
     viewport: { width: 440, height: 956 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true, reducedMotion: "reduce",
     userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1",
@@ -94,6 +94,7 @@ async function setup(url = "https://glow.test/normal", storageState) {
     const headers = path === "/strict" ? { "Content-Security-Policy": "script-src 'self'; style-src 'self'" } : {};
     return route.fulfill({ contentType: "text/html", body: html, headers });
   });
+  await configure?.(page);
   await page.goto(url);
   return { page, errors };
 }
@@ -176,7 +177,7 @@ try {
   const { page, errors } = await setup();
   const u = ui(page);
 
-  await scenario("Hold-menu launcher, all 13 panels, minimization, close, and restored native APIs", async () => {
+  await scenario("Hold-menu launcher, all 13 panels, minimization, close, and independent network capture", async () => {
     assert.equal(await page.locator("mobidevtools-host").count(), 0);
     await launch(page);
     const names = await page.evaluate(() => [...glowPanel.querySelectorAll(".mdt-tab")].map(tab => tab.dataset.tab).sort());
@@ -187,8 +188,8 @@ try {
     await u.pending("#mdt-root.open");
     await u.click("#mdt-closebtn");
     assert.equal(await page.evaluate(() =>
-      fetch === originals.fetch && XMLHttpRequest.prototype.open === originals.xhrOpen &&
-      WebSocket === originals.socket && console.warn === originals.write &&
+      fetch !== originals.fetch && XMLHttpRequest.prototype.open !== originals.xhrOpen &&
+      WebSocket !== originals.socket && console.warn === originals.write &&
       EventTarget.prototype.addEventListener === originals.listen && history.pushState === originals.push), true);
     await launch(page);
     await u.pending("#mdt-root.open");
@@ -662,6 +663,98 @@ try {
     assert.match(await readFile(await (await download).path(), "utf8"), /resumed fixture message/);
     await tapControl(page, 'button[title^="Clear console"]');
     assert.ok(!(await u.q("#mdt-logwrap")).includes("resumed fixture message"));
+  });
+
+  await scenario("Network captures before opening and after closing, including same-origin frames, beacons, and form intent", async () => {
+    const { page: netPage, errors: netErrors } = await setup();
+    const controls = ui(netPage);
+    try {
+      await netPage.evaluate(async () => {
+        const response = await fetch(new Request("/api/items?early-capture", { method: "POST", body: "untouched" }));
+        if ((await response.json()).visible !== "public-response") throw Error("App response stream changed");
+        navigator.sendBeacon("/api/empty?early-beacon", "beacon");
+        const form = document.createElement("form");
+        form.action = "/api/empty?form-observed";
+        form.addEventListener("submit", event => event.preventDefault());
+        document.body.append(form);
+        form.requestSubmit();
+        const frame = document.createElement("iframe");
+        await new Promise(resolve => {
+          frame.onload = () => { frame.originalFetch = frame.contentWindow.fetch; resolve(); };
+          frame.src = "about:blank";
+          document.body.append(frame);
+        });
+      });
+      await netPage.waitForFunction(() => {
+        const frame = document.querySelector("iframe");
+        return frame.contentWindow.fetch !== frame.originalFetch;
+      });
+      await netPage.evaluate(() => document.querySelector("iframe").contentWindow.fetch("/api/items?frame-capture"));
+      await launch(netPage);
+      await controls.tab("network");
+      for (const name of ["early-capture", "early-beacon", "form-observed", "frame-capture"]) {
+        await controls.waitText("#mdt-net-list", name);
+      }
+      const count = await netPage.evaluate(() => [...glowPanel.querySelectorAll(".mdt-net-row")]
+        .filter(row => row.textContent.includes("early-capture")).length);
+      assert.equal(count, 1);
+      await controls.click("#mdt-closebtn");
+      await netPage.evaluate(() => fetch("/api/items?closed-capture"));
+      await launch(netPage);
+      await controls.tab("network");
+      await controls.waitText("#mdt-net-list", "closed-capture");
+      assert.deepEqual(netErrors, []);
+    } finally { await netPage.close(); }
+  });
+
+  await scenario("Network observes WebSocket frames and EventSource messages without changing delivery", async () => {
+    const { page: channels, errors: channelErrors } = await setup(undefined, undefined, async page => {
+      await page.routeWebSocket("wss://glow.test/fixture-socket", socket => {
+        socket.onMessage(text => socket.send("echo: " + text));
+      });
+      await page.route("https://glow.test/fixture-events", route => route.fulfill({
+        contentType: "text/event-stream", body: "data: fixture SSE\n\n",
+      }));
+    });
+    const controls = ui(channels);
+    async function selectChannel(source, name) {
+      await controls.edit('#p-network input[type="text"]', "source:" + source);
+      await channels.waitForFunction(name => {
+        const rows = glowPanel.querySelectorAll("#mdt-net-list .mdt-net-row");
+        return rows.length === 1 && rows[0].textContent.includes(name);
+      }, name);
+      await controls.click("#mdt-net-list .mdt-net-row");
+    }
+    try {
+      const observed = await channels.evaluate(() => Promise.all([
+        new Promise((resolve, reject) => {
+          const socket = new WebSocket("wss://glow.test/fixture-socket");
+          socket.onopen = () => socket.send("fixture frame");
+          socket.onmessage = event => { resolve(event.data); socket.close(1000); };
+          socket.onerror = () => reject(new Error("Fixture WebSocket failed"));
+        }),
+        new Promise((resolve, reject) => {
+          const source = new EventSource("/fixture-events");
+          source.onmessage = event => { resolve(event.data); source.close(); };
+          source.onerror = () => reject(new Error("Fixture EventSource failed"));
+        }),
+      ]));
+      assert.deepEqual(observed, ["echo: fixture frame", "fixture SSE"]);
+      await launch(channels);
+      await controls.tab("network");
+      await selectChannel("websocket", "fixture-socket");
+      await controls.clickText("Payload", "#mdt-net-detail-tabs button");
+      await controls.waitText("#mdt-net-detail-body", "fixture frame");
+      await controls.clickText("Response", "#mdt-net-detail-tabs button");
+      await controls.waitText("#mdt-net-detail-body", "echo: fixture frame");
+      await controls.clickText("Mask", "#p-network button");
+      await controls.waitText("#mdt-net-detail-body", "[redacted]");
+      await selectChannel("eventsource", "fixture-events");
+      await controls.waitText("#mdt-net-detail-body", "[redacted]");
+      await controls.clickText("Mask", "#p-network button");
+      await controls.waitText("#mdt-net-detail-body", "fixture SSE");
+      assert.deepEqual(channelErrors, []);
+    } finally { await channels.close(); }
   });
 
   await scenario("Network Fetch/XHR, status transition, masking, explicit bodies, HAR and burst capture", async () => {
