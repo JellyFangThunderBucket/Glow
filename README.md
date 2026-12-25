@@ -22,6 +22,10 @@ Tap the **square beside minimize** to fill Safari’s visible page area. Tap the
 
 Network capture starts when the userscript runs. Minimize and close leave Network capture running in memory. Open Glow before reloading to capture early Console messages and stores that connect during startup. With a keyboard, use **Option/Alt + Shift + G** to open the same menu.
 
+In landscape, tap **◫** to dock Glow on the left, right, or bottom and show up to three live inspectors. Drag the dividers to resize them. Apply a preset or save your own arrangement.
+
+- [4.6.0 Landscape workspace, architecture, and limitations](docs/LANDSCAPE-WORKSPACE.md)
+- [Safari Web Extension and IPA packaging](docs/IOS-EXTENSION.md)
 - [4.5.10 Network capture upgrade and platform limits](docs/NETWORK-CAPTURE.md)
 - [4.5.9 two-finger menu and direct inspection](docs/Glow-4.5.9-Release-Notes.md)
 - [4.5.8 saved snippets](docs/Glow-4.5.8-Release-Notes.md)
@@ -33,12 +37,11 @@ Network capture starts when the userscript runs. Minimize and close leave Networ
 - [Feature inventory](docs/FEATURE-INVENTORY.md)
 - [Userscript source and development checks](userscript/README.md)
 
-## Original Xcode project, version 4.5.2
+## Native Safari Web Extension
 
-The original native Safari extension lives in [iOS](iOS/) and uses the separate [extension](extension/) and [src](src/) directories. [Download the complete original Xcode project](downloads/Glow-for-iPhone-4.5.2.zip), including the generated Safari resources. Native signing and physical-device verification require Xcode and an iPhone.
+The [SwiftUI app and embedded Safari Web Extension](iOS/) use the same workspace and runtime as the userscript. See the [native build, compatibility, and signing report](docs/IOS-EXTENSION.md). The [original 4.5.2 Xcode project ZIP](downloads/Glow-for-iPhone-4.5.2.zip) remains available with its own generated resources.
 
-
-1. Open `iOS/Glow.xcodeproj` in an Xcode version that supports your iPhone’s installed iOS version. If you cloned the source, run `node tools/build.mjs` from the repository root first. The full project download already includes the generated Safari resources.
+1. Open `iOS/Glow.xcodeproj` in an Xcode version that supports your iPhone’s installed iOS version. Run `node tools/build.mjs` from the repository root first.
 2. In **Signing & Capabilities**, select your Apple development team for **Glow** and **GlowExtension**. If Xcode reports that a bundle identifier is unavailable, change both, keeping the extension identifier under the app’s identifier.
 3. Select the **Glow** scheme and your connected iPhone, then run. Follow any device pairing and Developer Mode prompts from Xcode.
 4. On the iPhone, go to **Settings → Apps → Safari → Extensions → Glow** and enable it. On a website, open Safari’s page menu, choose **Glow**, then **Open or hide DevTools**. Grant site access when Safari asks.

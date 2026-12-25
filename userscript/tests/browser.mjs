@@ -75,6 +75,11 @@ async function setup(url = "https://glow.test/normal", storageState, configure) 
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (path === "/Glow.user.js") return route.fulfill({ body: glow, contentType: "text/javascript" });
+    if (path === "/compiled-fixture.js") return route.fulfill({ contentType: "text/javascript",
+      body: 'window.mappedFixture = () => console.error("mapped fixture marker");\n//# sourceMappingURL=/compiled-fixture.js.map' });
+    if (path === "/compiled-fixture.js.map") return route.fulfill({ json: {
+      version: 3, sources: ["original-fixture.ts"], sourcesContent: ["const originalFixture: string = 'mapped';"], mappings: "AAAA",
+    } });
     if (path === "/fixture.css") return route.fulfill({ body: "#target { color: blue; display: flex }", contentType: "text/css" });
     if (path === "/app.js") return route.fulfill({ body: appCode, contentType: "text/javascript" });
     if (path === "/manifest.json") return route.fulfill({ json: { name: "Glow fixture manifest" } });
@@ -169,6 +174,7 @@ async function tapControl(page, selector) {
 
 const results = [];
 async function scenario(name, fn) {
+  if (process.env.GLOW_TEST_FILTER && !name.includes(process.env.GLOW_TEST_FILTER)) return;
   try { await fn(); results.push({ name, ok: true }); console.log("PASS", name); }
   catch (error) { results.push({ name, ok: false }); console.error("FAIL", name, error); }
 }
@@ -365,6 +371,167 @@ try {
       assert.equal(await maxPage.evaluate(() => glowPanel.querySelector("#mdt-maxbtn").ariaLabel), "Maximize Glow");
       assert.deepEqual(maxErrors, []);
     } finally { await maxPage.close(); }
+  });
+
+  await scenario("Landscape workspace docks, splits, saves presets and preserves live inspector state", async () => {
+    const { page: landscape, errors: workspaceErrors } = await setup();
+    const controls = ui(landscape);
+    async function shown(...ids) {
+      await landscape.waitForFunction(ids => {
+        const panes = [...glowPanel.querySelectorAll(".mdt-panel.on")].map(pane => pane.id).sort();
+        return panes.join() === ids.slice().sort().join();
+      }, ids);
+    }
+    const menu = "#glow-workspace-menu";
+    const set = (name, value) => controls.edit("#glow-workspace-" + name, value).then(() =>
+      landscape.evaluate(name => glowPanel.querySelector("#glow-workspace-" + name).dispatchEvent(new Event("change", { bubbles: true })), name));
+    const workspaceOpen = "#glow-workspace-button";
+    const dock = value => landscape.waitForFunction(value => glowPanel.querySelector("#mdt-root").dataset.glowDock === value, value);
+    async function resizeSplitter(id, axis, delta) {
+      const before = await landscape.evaluate(id => {
+        const node = glowPanel.querySelector(id);
+        const r = node.getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2, value: Number(node.getAttribute("aria-valuenow")) };
+      }, id);
+      await landscape.mouse.move(before.x, before.y);
+      await landscape.mouse.down();
+      await landscape.mouse.move(before.x + (axis === "x" ? delta : 0), before.y + (axis === "y" ? delta : 0), { steps: 4 });
+      await landscape.mouse.up();
+      await landscape.waitForFunction(({ id, value }) => Number(glowPanel.querySelector(id).getAttribute("aria-valuenow")) > value, { id, value: before.value });
+    }
+    try {
+      await launch(landscape);
+      await controls.tab("elements");
+      await controls.edit("#p-elements input.mdt-tbinput", "#target");
+      await controls.waitText("#mdt-dom-breadcrumb", "#target");
+      await controls.click('#mdt-styles-tabs [data-st="diagnostics"]');
+      await controls.waitText(".glow-dom-diagnostics", "Accessibility signals");
+      const identities = await landscape.evaluate(() => {
+        window.workspaceNodes = [...glowPanel.querySelectorAll(".mdt-panel")];
+        return workspaceNodes.length;
+      });
+      await landscape.setViewportSize({ width: 956, height: 440 });
+      await landscape.waitForFunction(() => glowPanel.querySelector("#mdt-root.glow-landscape"));
+      await controls.click("#mdt-maxbtn");
+      await controls.click(workspaceOpen);
+      await set("side", "network");
+      await set("bottom", "console");
+      await controls.edit("#glow-workspace-preset-name", "My mobile desk");
+      await controls.clickText("Save layout", menu + " button");
+      await controls.click(workspaceOpen);
+      await shown("p-elements", "p-console", "p-network");
+      await resizeSplitter("#glow-split-columns", "x", 52);
+      await resizeSplitter("#glow-split-rows", "y", 32);
+
+      await controls.click('#p-console button[title="Console settings"]');
+      await landscape.evaluate(() => {
+        const option = [...glowPanel.querySelectorAll("#mdt-con-settings label")].find(node => node.textContent.includes("Save command text"));
+        option.querySelector("input").click();
+      });
+      await controls.click('#p-console button[title="Console settings"]');
+      await controls.run('$0.id + "-retained"');
+      await controls.waitText("#mdt-logwrap", "target-retained");
+      await landscape.evaluate(() => fetch("/api/items?workspace", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operationName: "WorkspaceQuery", query: "query WorkspaceQuery { value }" }),
+      }));
+      await controls.edit('#p-network input[type="text"]', "graphql:workspacequery");
+      await landscape.waitForFunction(() => {
+        const rows = glowPanel.querySelectorAll(".mdt-net-row");
+        return rows.length === 1 && rows[0].textContent.includes("items");
+      });
+      await controls.click(".mdt-net-row");
+      await controls.clickText("Payload", "#mdt-net-detail-tabs button");
+      await controls.waitText("#mdt-net-detail-body", "GraphQL operations");
+      await controls.click('#p-network .glow-pane-header button[aria-label="Maximize pane"]');
+      await shown("p-network");
+      await controls.click('#p-network .glow-pane-header button[aria-label="Restore panes"]');
+      await shown("p-elements", "p-console", "p-network");
+      await controls.click('#p-network .glow-pane-header button[aria-label="Collapse pane"]');
+      await shown("p-elements", "p-console");
+      await controls.click(workspaceOpen);
+      await controls.clickText("Expand side", menu + " button");
+      await shown("p-elements", "p-console", "p-network");
+
+      await controls.click("#mdt-maxbtn");
+      // Clicking a window control outside the menu dismisses it.
+      await landscape.waitForFunction(() => !glowPanel.querySelector("#glow-workspace-menu"));
+      await controls.click(workspaceOpen);
+      for (const position of ["left", "right", "bottom"]) {
+        await set("dock", position);
+        await dock(position);
+        const bounds = await landscape.evaluate(() => glowPanel.querySelector("#mdt-root").getBoundingClientRect().toJSON());
+        if (position === "left") assert.ok(bounds.x < 2 && bounds.width < 900);
+        if (position === "right") assert.ok(bounds.x > 100 && bounds.right <= 957);
+      }
+      await set("preset", "Source debugging");
+      await shown("p-sources", "p-network", "p-console");
+      await set("custom", "My mobile desk");
+      await shown("p-elements", "p-network", "p-console");
+      await controls.click(workspaceOpen);
+      for (let i = 0; i < 2; i++) {
+        await landscape.setViewportSize({ width: 440, height: 956 });
+        await shown("p-elements");
+        await landscape.evaluate(() => { console.info("while rotated"); return fetch("/api/items?rotation"); });
+        await landscape.setViewportSize({ width: 956, height: 440 });
+        await shown("p-elements", "p-network", "p-console");
+      }
+      await controls.waitText("#mdt-logwrap", "while rotated");
+      await controls.waitText("#mdt-dom-breadcrumb", "#target");
+      assert.equal(await landscape.evaluate(() =>
+        workspaceNodes.filter(node => node === glowPanel.querySelector("#" + node.id)).length), identities);
+      await landscape.reload();
+      await shown("p-elements", "p-network", "p-console");
+      await controls.key("#mdt-repl", "ArrowUp");
+      assert.equal(await landscape.evaluate(() => glowPanel.querySelector("#mdt-repl").value), '$0.id + "-retained"');
+      await controls.tab("storage");
+      await controls.click('[data-section="quota"]');
+      await landscape.waitForFunction(() => /Storage quota|Estimated quota/.test(glowPanel.querySelector("#mdt-app-table-wrap").textContent));
+      await controls.tab("perf");
+      await controls.waitText(".glow-observed-timeline", "Observed performance timeline");
+      assert.deepEqual(workspaceErrors, []);
+    } finally { await landscape.close(); }
+  });
+
+  await scenario("Local HAR comparison and source map navigation expose only supported data", async () => {
+    const { page: diagnostic, errors: diagnosticErrors } = await setup();
+    const controls = ui(diagnostic);
+    try {
+      await launch(diagnostic);
+      await controls.tab("network");
+      await diagnostic.evaluate(() => fetch("/api/items?access_token=live-secret"));
+      await controls.clickText("Compare HAR", "#p-network button");
+      await diagnostic.evaluate(() => {
+        const file = glowPanel.querySelector(".glow-har-compare input");
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([JSON.stringify({ log: { entries: [{
+          request: { method: "GET", url: location.origin + "/api/items?token=import-secret" },
+          response: { status: 200 }, time: 120,
+        }] } })], "baseline.har", { type: "application/json" }));
+        file.files = transfer.files;
+        file.dispatchEvent(new Event("change"));
+      });
+      await controls.waitText(".glow-har-compare", "120 ms avg");
+      assert.ok(!(await controls.q(".glow-har-compare")).includes("secret"));
+      await controls.clickText("Close", ".glow-har-compare button");
+
+      await controls.tab("console");
+      await diagnostic.evaluate(() => new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = "/compiled-fixture.js";
+        script.onload = () => { window.mappedFixture(); resolve(); };
+        script.onerror = reject;
+        document.head.append(script);
+      }));
+      await controls.waitText("#mdt-logwrap", "mapped fixture marker");
+      await diagnostic.evaluate(() => {
+        const marker = [...glowPanel.querySelectorAll("#mdt-logwrap .mdt-logentry")].find(row => row.textContent.includes("mapped fixture marker"));
+        marker.querySelector('[aria-label="Open original source from map"]').click();
+      });
+      await controls.waitText("#mdt-src-filetabs", "original-fixture.ts");
+      await controls.waitText("#mdt-src-code", "originalFixture");
+      assert.deepEqual(diagnosticErrors, []);
+    } finally { await diagnostic.close(); }
   });
 
   await scenario("Snippet selection and text input stay visible in a shrunken and panned keyboard viewport", async () => {

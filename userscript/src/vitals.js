@@ -5,6 +5,8 @@ function createVitals() {
   let cls = null, clsSources = [], windowScore = 0, windowStart = 0, lastShift = 0, windowSources = [];
   const interactions = new Map();
   const longTasks = [];
+  const timeline = [];
+  let timelineRevision = 0;
   const seen = new Map();
   let startTime = Infinity;
   let supported = new Set();
@@ -21,6 +23,15 @@ function createVitals() {
       if (known.has(key)) continue;
       known.add(key);
       if (known.size > 4000) known.delete(known.values().next().value);
+      const pageEntry = type !== "event" || !ownUI(entry.target);
+      const shiftSource = type === "layout-shift" ? entry.sources?.map(source => source.node).find(node => node && !ownUI(node)) : null;
+      if (pageEntry && (type !== "layout-shift" || !entry.hadRecentInput && (!entry.sources?.length || shiftSource)) &&
+          (type !== "largest-contentful-paint" || !ownUI(entry.element))) {
+        timeline.push({ type, name: type === "layout-shift" ? "Layout shift " + entry.value.toFixed(3) : entry.name || type,
+          start: entry.startTime, duration: entry.duration, node: shiftSource });
+        if (timeline.length > 120) timeline.shift();
+        timelineRevision++;
+      }
       if (type === "paint" && entry.name === "first-contentful-paint") fcp ??= entry.startTime;
       else if (type === "largest-contentful-paint" && !ownUI(entry.element) && (entry.element || entry.startTime < startTime)) {
         lcp = entry.startTime;
@@ -77,6 +88,7 @@ function createVitals() {
         observer.disconnect();
       }
     },
+    timeline() { return { revision: timelineRevision, entries: timeline.slice() }; },
     read() {
       for (const [type, observer] of observers) collect(type, observer.takeRecords());
       const nav = performance.getEntriesByType("navigation")[0];

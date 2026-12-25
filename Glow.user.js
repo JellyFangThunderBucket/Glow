@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Glow
 // @namespace    Glow
-// @version      4.5.10
+// @version      4.6.0
 // @description  Glow developer tools for Safari
 // @match        http://*/*
 // @match        https://*/*
@@ -41,6 +41,7 @@ to remove all third-party dependencies and to provide a cleaner, fully native, a
 (() => {
 "use strict";
 if (window.top !== window || typeof window[Symbol.for("glow.safari.activate")] === "function") return;
+const glowDistribution = "userscript";
 /* Runs in the inspected page. This runtime has no extension APIs or native bridge. */
 const modules = Object.create(null);
 const sessionKey = "glow:activation";
@@ -127,19 +128,52 @@ const settings = {
   async remove(key) { memory.delete(key); },
 };
 
-const handlers = new Set();
-function notify(message) {
-  for (const handler of handlers) handler(message);
+// In-process transport. Page objects stay local and never cross a message bridge.
+function createLocalTransport(request) {
+  const handlers = new Set();
+  const report = console.warn.bind(console);
+  return Object.freeze({
+    request,
+    subscribe(handler) {
+      handlers.add(handler);
+      return () => handlers.delete(handler);
+    },
+    publish(message) {
+      for (const handler of handlers) {
+        try { handler(message); }
+        catch (error) { report("Glow event handling failed", error); }
+      }
+    },
+  });
 }
+
+const transport = createLocalTransport(handleRuntimeRequest);
+const notify = transport.publish;
+const inspection = new Map();
+const inspectionContext = Object.freeze({
+  read(kind) { return inspection.get(kind) ?? null; },
+  select(kind, value) {
+    if (this.read(kind) === value) return;
+    if (value == null) inspection.delete(kind);
+    else inspection.set(kind, value);
+    notify({ action: "inspectionChanged", kind, value });
+  },
+});
 
 let preservedLogs = [];
 let preserveLog = false;
 let preserveNet = false;
 let maskCredentials = false;
+let capabilities;
 const glowRuntime = {
   settings,
-  listen(handler) { handlers.add(handler); },
-  async send(message) {
+  listen: transport.subscribe,
+  send: transport.request,
+  context: inspectionContext,
+  configure() { return capabilities ||= Object.freeze({ ...inspectionCapabilities(), distribution: glowDistribution }); },
+};
+
+async function handleRuntimeRequest(message) {
     const capture = modules.network;
     switch (message.action) {
       case "hello": {
@@ -191,8 +225,7 @@ const glowRuntime = {
       case "getBody": return capture?.body(message.id);
       case "aiStatus": return { supported: false };
     }
-  },
-};
+}
 
 function redactLog(item) {
   return { ...item, text: maskText(item.text), srcUrl: maskURL(item.srcUrl) };
@@ -909,6 +942,8 @@ function createVitals() {
   let cls = null, clsSources = [], windowScore = 0, windowStart = 0, lastShift = 0, windowSources = [];
   const interactions = new Map();
   const longTasks = [];
+  const timeline = [];
+  let timelineRevision = 0;
   const seen = new Map();
   let startTime = Infinity;
   let supported = new Set();
@@ -925,6 +960,15 @@ function createVitals() {
       if (known.has(key)) continue;
       known.add(key);
       if (known.size > 4000) known.delete(known.values().next().value);
+      const pageEntry = type !== "event" || !ownUI(entry.target);
+      const shiftSource = type === "layout-shift" ? entry.sources?.map(source => source.node).find(node => node && !ownUI(node)) : null;
+      if (pageEntry && (type !== "layout-shift" || !entry.hadRecentInput && (!entry.sources?.length || shiftSource)) &&
+          (type !== "largest-contentful-paint" || !ownUI(entry.element))) {
+        timeline.push({ type, name: type === "layout-shift" ? "Layout shift " + entry.value.toFixed(3) : entry.name || type,
+          start: entry.startTime, duration: entry.duration, node: shiftSource });
+        if (timeline.length > 120) timeline.shift();
+        timelineRevision++;
+      }
       if (type === "paint" && entry.name === "first-contentful-paint") fcp ??= entry.startTime;
       else if (type === "largest-contentful-paint" && !ownUI(entry.element) && (entry.element || entry.startTime < startTime)) {
         lcp = entry.startTime;
@@ -981,6 +1025,7 @@ function createVitals() {
         observer.disconnect();
       }
     },
+    timeline() { return { revision: timelineRevision, entries: timeline.slice() }; },
     read() {
       for (const [type, observer] of observers) collect(type, observer.takeRecords());
       const nav = performance.getEntriesByType("navigation")[0];
@@ -1403,6 +1448,574 @@ function showPageMenu(target, x, y) {
   // Touch users can take their finger off before choosing without triggering an action.
   if (x == null) list.querySelector("button").focus({ preventScroll: true });
 }
+
+/* Data extraction shared by the panel and either page-world distribution. */
+function observedGraphQLOperations(body, url) {
+  // Attach a label only when the request exposes a GraphQL-over-HTTP envelope.
+  function operation(value) {
+    if (!value || typeof value !== "object") return null;
+    const query = typeof value.query === "string" ? value.query.trimStart() : "";
+    const match = /^(query|mutation|subscription)\b\s*([_A-Za-z]\w*)?|^(\{)/.exec(query);
+    const persisted = Boolean(value.extensions?.persistedQuery?.sha256Hash);
+    if (!match && !persisted) return null;
+    const named = typeof value.operationName === "string" ? value.operationName : match?.[2];
+    return { type: match?.[1] || (match?.[3] ? "query" : ""), name: /^[_A-Za-z]\w{0,127}$/.test(named || "") ? named : "", persisted };
+  }
+  if (body?.kind === "raw" && !body.truncated && body.data.length <= 131072) {
+    try {
+      const data = JSON.parse(body.data);
+      const operations = (Array.isArray(data) ? data.slice(0, 10) : [data]).map(operation).filter(Boolean);
+      if (operations.length) return operations;
+    } catch { /* A non-JSON body may still accompany a URL query. */ }
+  }
+  try {
+    const params = new URL(url).searchParams;
+    const found = operation({ query: params.get("query"), operationName: params.get("operationName") });
+    return found ? [found] : [];
+  } catch { return []; }
+}
+
+function inspectionCapabilities(view = window) {
+  const timings = view.PerformanceObserver?.supportedEntryTypes || [];
+  return Object.freeze({
+    world: "page",
+    backend: "page-api",
+    performanceEntries: Object.freeze(Array.from(timings)),
+    secureContext: view.isSecureContext === true,
+    storageEstimate: typeof view.navigator?.storage?.estimate === "function",
+    animationInspection: typeof view.Element?.prototype?.getAnimations === "function",
+    debuggerProtocol: false,
+    nativeAccessibilityTree: false,
+  });
+}
+
+const vlqAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function sourceMapLocation(map, line, column) {
+  if (map?.version !== 3 || !Array.isArray(map.sources) || typeof map.mappings !== "string" ||
+      !Number.isSafeInteger(line) || line < 1 || !Number.isSafeInteger(column) || column < 0) return null;
+  let file = 0, originalLine = 0, originalColumn = 0, name = 0, generated = 0, currentLine = 1;
+  let best = null, fields = [], pending = 0, multiplier = 1;
+  for (const char of map.mappings + ";") {
+    if (char === ";" || char === ",") {
+      if (multiplier !== 1 || ![0, 1, 4, 5].includes(fields.length)) return null;
+      if (fields.length) {
+        generated += fields[0];
+        if (generated < 0) return null;
+        if (fields.length > 1) {
+          file += fields[1]; originalLine += fields[2]; originalColumn += fields[3];
+          if (fields.length === 5) name += fields[4];
+          if (file < 0 || originalLine < 0 || originalColumn < 0) return null;
+        }
+        if (currentLine === line) {
+          if (generated > column) return best;
+          best = fields.length > 1 && typeof map.sources[file] === "string"
+            ? { file: map.sources[file], line: originalLine + 1, column: originalColumn + 1,
+              content: map.sourcesContent?.[file], name: fields.length === 5 ? map.names?.[name] : undefined }
+            : null;
+        }
+      }
+      fields = [];
+      if (char === ";") {
+        if (currentLine === line) return best;
+        currentLine++;
+        generated = 0;
+      }
+      continue;
+    }
+    const digit = vlqAlphabet.indexOf(char);
+    if (digit < 0 || multiplier > 32 ** 5 || fields.length >= 5) return null;
+    pending += (digit % 32) * multiplier;
+    if (digit < 32) {
+      fields.push(Math.floor(pending / 2) * (pending % 2 ? -1 : 1));
+      pending = 0; multiplier = 1;
+    } else multiplier *= 32;
+  }
+  return null;
+}
+
+function summarizeHar(document, origin) {
+  if (!Array.isArray(document?.log?.entries)) throw new Error("This file does not contain a HAR request log.");
+  const rows = document.log.entries.slice(0, 1500).map(entry => {
+    const method = typeof entry?.request?.method === "string" ? entry.request.method.slice(0, 25) : "";
+    const status = entry?._glow?.statusUnavailable ? null : entry?.response?.status;
+    const duration = Number.isFinite(entry?.time) && entry.time >= 0 ? entry.time : null;
+    let route = "";
+    try {
+      const url = new URL(entry.request.url);
+      if (["http:", "https:", "ws:", "wss:"].includes(url.protocol)) route = (url.origin === origin ? "" : url.origin) + url.pathname.slice(0, 512);
+    } catch {}
+    return { route, method, status, duration };
+  });
+  return { rows, omitted: Math.max(0, document.log.entries.length - rows.length) };
+}
+
+/* Window layout only. Panel nodes and their inspection state have one owner. */
+const workspaceStorageKey = "glow:landscape-workspace";
+const workspacePresets = {
+  "Page and styles": { main: "elements", dock: "right" },
+  "Source debugging": { main: "sources", side: "network", bottom: "console", dock: "bottom" },
+  "Request analysis": { main: "network", side: "sources", dock: "bottom" },
+  "Performance analysis": { main: "perf", side: "network", dock: "bottom" },
+  "Components and state": { main: "react", side: "state", dock: "bottom" },
+};
+
+function normalizeWorkspace(data = {}) {
+  const id = value => typeof value === "string" && /^[a-z][\w-]{0,63}$/i.test(value) ? value : "";
+  const ratio = (value, fallback) => Number.isFinite(value) ? Math.max(.25, Math.min(.75, value)) : fallback;
+  const main = id(data?.main), side = id(data?.side), bottom = id(data?.bottom);
+  return {
+    main, side: side === main ? "" : side, bottom: bottom === side || bottom === main ? "" : bottom,
+    sideCollapsed: data?.sideCollapsed === true, bottomCollapsed: data?.bottomCollapsed === true,
+    dock: ["left", "right", "bottom"].includes(data?.dock) ? data.dock : "bottom",
+    columns: ratio(data?.columns, .57), rows: ratio(data?.rows, .58),
+    height: Number.isFinite(data?.height) ? Math.max(0, data.height) : 0,
+  };
+}
+
+function workspaceLandscape(layoutWidth, layoutHeight, visualWidth = layoutWidth) {
+  return layoutWidth > layoutHeight && layoutWidth >= 640 && visualWidth >= 560;
+}
+
+function createWorkspace({ root, grid, tools, panels, available, title, onLayout, placeMenu, outside }) {
+  const saved = readSession(workspaceStorageKey, {});
+  let state = normalizeWorkspace(saved?.layout);
+  let presetHistory = [];
+  try { presetHistory = JSON.parse(localStorage.getItem(workspaceStorageKey + ":presets")) || []; } catch {}
+  const customLayouts = new Map();
+  if (Array.isArray(presetHistory)) {
+    for (const item of presetHistory.slice(0, 8)) {
+      if (typeof item?.name === "string" && item.name.length <= 40) customLayouts.set(item.name, normalizeWorkspace(item.layout));
+    }
+  }
+  function savePresets() {
+    try {
+      localStorage.setItem(workspaceStorageKey + ":presets",
+        JSON.stringify([...customLayouts].map(([name, layout]) => ({ name, layout }))));
+    } catch { /* Keep saved layouts in memory if web storage is unavailable. */ }
+  }
+  let enabled = false;
+  let maximized = "";
+  let visiblePanels = new Set();
+  const headers = new Map();
+  const button = document.createElement("button");
+  button.id = "glow-workspace-button";
+  button.type = "button";
+  button.textContent = "◫";
+  button.title = "Landscape workspace";
+  button.setAttribute("aria-label", button.title);
+  button.setAttribute("aria-haspopup", "dialog");
+  button.setAttribute("aria-expanded", "false");
+  tools.prepend(button);
+
+  const menu = document.createElement("div");
+  menu.id = "glow-workspace-menu";
+  menu.setAttribute("role", "dialog");
+  menu.setAttribute("aria-label", "Landscape workspace");
+  let dismiss;
+  let selectedMain = "";
+  let selectors = [];
+  const persist = () => writeSession(workspaceStorageKey, { layout: state });
+
+  function action(label, run) {
+    const el = document.createElement("button");
+    el.type = "button";
+    el.className = "mdt-tbtn";
+    el.textContent = label;
+    el.addEventListener("click", run);
+    return el;
+  }
+  function field(label, name, run) {
+    const row = document.createElement("label");
+    const select = document.createElement("select");
+    select.id = "glow-workspace-" + name;
+    row.append(label, select);
+    menu.append(row);
+    select.addEventListener("change", () => run(select.value));
+    selectors.push([name, select]);
+    return select;
+  }
+  function options(select, choices, value) {
+    select.replaceChildren(...choices.map(([key, description]) => new Option(description, key)));
+    select.value = value;
+  }
+  function updateMenu() {
+    if (!menu.isConnected) return;
+    const ids = available();
+    const panels = ids.map(id => [id, title(id)]);
+    for (const [name, select] of selectors) {
+      if (name === "dock") select.value = state.dock;
+      if (name === "main") options(select, panels, selectedMain);
+      if (name === "side" || name === "bottom") {
+        const other = state[name === "side" ? "bottom" : "side"];
+        options(select, [["", "Closed"], ...panels.filter(([id]) => id !== selectedMain && id !== other)], state[name]);
+      }
+    }
+    for (const slot of ["side", "bottom"]) {
+      const control = menu.querySelector('[data-toggle="' + slot + '"]');
+      control.disabled = !state[slot] || !ids.includes(state[slot]);
+      control.textContent = (state[slot + "Collapsed"] ? "Expand" : "Collapse") + (slot === "side" ? " side" : " bottom");
+    }
+    menu.querySelector('[data-control="restore"]').disabled = !maximized;
+    const custom = menu.querySelector("#glow-workspace-custom");
+    options(custom, [["", "Choose…"], ...[...customLayouts.keys()].map(name => [name, name])], custom.value);
+    menu.querySelector('[data-control="delete"]').disabled = !custom.value;
+  }
+  function change(patch, main = selectedMain) {
+    state = normalizeWorkspace({ ...state, ...patch, main });
+    persist();
+    onLayout(main);
+    updateMenu();
+  }
+  function buildMenu() {
+    menu.replaceChildren();
+    selectors = [];
+    const dock = field("Dock workspace", "dock", value => change({ dock: value }));
+    options(dock, [["bottom", "Bottom"], ["left", "Left"], ["right", "Right"]], state.dock);
+    field("Main panel", "main", value => onLayout(value));
+    field("Side panel", "side", value => { maximized = ""; change({ side: value, sideCollapsed: false }); });
+    field("Bottom panel", "bottom", value => { maximized = ""; change({ bottom: value, bottomCollapsed: false }); });
+    const preset = field("Preset", "preset", value => {
+      if (!value) return;
+      const layout = workspacePresets[value];
+      maximized = "";
+      const ids = available();
+      change({ ...normalizeWorkspace(layout), height: state.height },
+        ids.includes(layout.main) ? layout.main : ids.find(id => id === "elements") || selectedMain);
+    });
+    options(preset, [["", "Choose…"], ...Object.keys(workspacePresets)
+      .filter(name => available().includes(workspacePresets[name].main)).map(name => [name, name])], "");
+    const actions = document.createElement("div");
+    actions.className = "glow-workspace-actions";
+    for (const slot of ["side", "bottom"]) {
+      const control = action("", () => {
+        if (maximized === state[slot]) maximized = "";
+        change({ [slot + "Collapsed"]: !state[slot + "Collapsed"] });
+      });
+      control.dataset.toggle = slot;
+      actions.append(control);
+    }
+    const restore = action("Restore panes", () => { maximized = ""; onLayout(); updateMenu(); });
+    restore.dataset.control = "restore";
+    const custom = field("Saved layouts", "custom", value => {
+      const layout = customLayouts.get(value);
+      if (!layout) return;
+      maximized = "";
+      change(layout, available().includes(layout.main) ? layout.main : selectedMain);
+    });
+    const nameRow = document.createElement("label");
+    const name = document.createElement("input");
+    name.id = "glow-workspace-preset-name";
+    name.placeholder = "Preset name";
+    name.maxLength = 40;
+    nameRow.append("Save current as", name);
+    menu.append(nameRow);
+    const save = action("Save layout", () => {
+      const key = name.value.trim();
+      if (!key || (!customLayouts.has(key) && customLayouts.size >= 8)) return;
+      customLayouts.set(key, normalizeWorkspace({ ...state, main: selectedMain }));
+      savePresets();
+      updateMenu();
+      custom.value = key;
+      updateMenu();
+    });
+    save.disabled = true;
+    name.addEventListener("input", () => {
+      const key = name.value.trim();
+      save.disabled = !key || (!customLayouts.has(key) && customLayouts.size >= 8);
+      save.title = customLayouts.size >= 8 ? "Eight layouts saved. Use an existing name to replace one." : "";
+    });
+    const remove = action("Delete saved layout", () => {
+      customLayouts.delete(custom.value);
+      savePresets();
+      custom.value = "";
+      updateMenu();
+      name.dispatchEvent(new Event("input"));
+    });
+    remove.dataset.control = "delete";
+    actions.append(restore, save, remove);
+    menu.append(actions);
+  }
+  function closeMenu() { dismiss?.(); }
+  button.addEventListener("click", () => {
+    if (menu.isConnected) { closeMenu(); return; }
+    buildMenu();
+    const rect = button.getBoundingClientRect();
+    placeMenu(menu, rect.right - 310, rect.bottom);
+    updateMenu();
+    button.setAttribute("aria-expanded", "true");
+    dismiss = outside(menu, () => {
+      menu.remove();
+      button.setAttribute("aria-expanded", "false");
+      dismiss = null;
+    }, button);
+  });
+
+  function headerFor(panel, id) {
+    if (headers.has(id)) return headers.get(id);
+    const bar = document.createElement("div");
+    bar.className = "glow-pane-header";
+    const label = document.createElement("span");
+    label.textContent = title(id);
+    const move = action("↔", () => {
+      const area = panel.dataset.glowArea;
+      if (area === "main") {
+        const replacement = state.side || state.bottom;
+        if (replacement && available().includes(replacement)) onLayout(replacement);
+      } else {
+        const to = area === "side" ? "bottom" : "side";
+        change({ [area]: state[to], [to]: id, [area + "Collapsed"]: state[to + "Collapsed"], [to + "Collapsed"]: false });
+      }
+    });
+    const collapse = action("−", () => {
+      const slot = panel.dataset.glowArea;
+      if (maximized === id) maximized = "";
+      change({ [slot + "Collapsed"]: true });
+    });
+    collapse.title = collapse.ariaLabel = "Collapse pane";
+    const expand = action("□", () => {
+      maximized = maximized === id ? "" : id;
+      onLayout();
+      updateMenu();
+    });
+    const close = action("×", () => {
+      const slot = panel.dataset.glowArea;
+      if (maximized === id) maximized = "";
+      change({ [slot]: "", [slot + "Collapsed"]: false });
+    });
+    close.title = close.ariaLabel = "Close pane";
+    bar.append(label, move, collapse, expand, close);
+    panel.prepend(bar);
+    const controls = { bar, move, collapse, expand, close };
+    headers.set(id, controls);
+    return controls;
+  }
+
+  function applyRatios() {
+    grid.style.setProperty("--glow-cols", state.columns + "fr");
+    grid.style.setProperty("--glow-cols-rest", (1 - state.columns) + "fr");
+    grid.style.setProperty("--glow-rows", state.rows + "fr");
+    grid.style.setProperty("--glow-rows-rest", (1 - state.rows) + "fr");
+  }
+
+  function splitter(axis) {
+    const handle = document.createElement("div");
+    handle.id = "glow-split-" + axis;
+    handle.className = "glow-splitter";
+    handle.tabIndex = 0;
+    handle.setAttribute("role", "separator");
+    const horizontal = axis === "rows";
+    handle.setAttribute("aria-orientation", horizontal ? "horizontal" : "vertical");
+    handle.setAttribute("aria-label", horizontal ? "Resize bottom pane" : "Resize side pane");
+    handle.setAttribute("aria-valuemin", "25");
+    handle.setAttribute("aria-valuemax", "75");
+    let drag, frame = 0;
+    const coordinate = event => horizontal ? event.clientY : event.clientX;
+    const paint = () => {
+      frame = 0;
+      applyRatios();
+      handle.setAttribute("aria-valuenow", Math.round(state[axis] * 100));
+    };
+    handle.addEventListener("pointerdown", event => {
+      if (drag || event.button !== 0 || !event.isPrimary) return;
+      try { handle.setPointerCapture(event.pointerId); } catch { return; }
+      const rect = grid.getBoundingClientRect();
+      drag = { id: event.pointerId, start: coordinate(event), ratio: state[axis], size: horizontal ? rect.height : rect.width };
+      event.preventDefault();
+    });
+    handle.addEventListener("pointermove", event => {
+      if (drag?.id !== event.pointerId || !drag.size) return;
+      state[axis] = Math.max(.25, Math.min(.75, drag.ratio + (coordinate(event) - drag.start) / drag.size));
+      if (!frame) frame = requestAnimationFrame(paint);
+    });
+    function finish(event) {
+      if (!drag || event && event.pointerId !== drag.id) return;
+      const id = drag.id;
+      drag = null;
+      if (frame) cancelAnimationFrame(frame);
+      paint();
+      persist();
+      if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id);
+    }
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) handle.addEventListener(type, finish);
+    handle.addEventListener("keydown", event => {
+      const previous = horizontal ? "ArrowUp" : "ArrowLeft";
+      const next = horizontal ? "ArrowDown" : "ArrowRight";
+      if (![previous, next, "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      state[axis] = event.key === "Home" ? .25 : event.key === "End" ? .75 :
+        Math.max(.25, Math.min(.75, state[axis] + (event.key === previous ? -.04 : .04)));
+      paint();
+      persist();
+    });
+    grid.append(handle);
+    return { handle, finish };
+  }
+  const columns = splitter("columns");
+  const rows = splitter("rows");
+
+  return {
+    get enabled() { return enabled; },
+    get height() { return state.height; },
+    get main() { return enabled ? state.main : ""; },
+    has(id) { return visiblePanels.has(id); },
+    setHeight(height) { state.height = height; persist(); },
+    orient(next) {
+      if (enabled === next) return false;
+      enabled = next;
+      if (!next) { columns.finish(); rows.finish(); closeMenu(); }
+      root.classList.toggle("glow-landscape", enabled);
+      return true;
+    },
+    keepTab(id, previous) {
+      if (!enabled || !id || state.main === id) return;
+      if (state.side === id) { state.side = previous === id ? "" : previous; state.sideCollapsed = false; }
+      if (state.bottom === id) { state.bottom = previous === id ? "" : previous; state.bottomCollapsed = false; }
+      if (maximized && maximized !== id) maximized = "";
+      state = normalizeWorkspace({ ...state, main: id });
+      persist();
+    },
+    render(main, keyboardPanel) {
+      selectedMain = main;
+      if (enabled) root.dataset.glowDock = state.dock;
+      const ids = available();
+      const showMax = enabled && !keyboardPanel && (maximized === main || ids.includes(maximized));
+      const side = enabled && !keyboardPanel && !state.sideCollapsed && ids.includes(state.side) && state.side !== main ? state.side : "";
+      const bottom = enabled && !keyboardPanel && !state.bottomCollapsed && ids.includes(state.bottom) && state.bottom !== main ? state.bottom : "";
+      const areas = enabled && keyboardPanel ? { [keyboardPanel]: "main" } : showMax ? { [maximized]: "main" } : { [main]: "main", ...(side && { [side]: "side" }), ...(bottom && { [bottom]: "bottom" }) };
+      visiblePanels = new Set(Object.keys(areas));
+      grid.classList.toggle("glow-with-side", Boolean(!showMax && side));
+      grid.classList.toggle("glow-with-bottom", Boolean(!showMax && bottom));
+      columns.handle.setAttribute("aria-valuenow", Math.round(state.columns * 100));
+      rows.handle.setAttribute("aria-valuenow", Math.round(state.rows * 100));
+      applyRatios();
+      for (const [id, panel] of Object.entries(panels)) {
+        const area = areas[id];
+        panel.classList.toggle("on", Boolean(area));
+        if (enabled && area) {
+          const slot = id === main ? "main" : id === side ? "side" : "bottom";
+          panel.dataset.glowArea = slot;
+          panel.style.gridArea = area;
+          const { move, collapse, expand, close } = headerFor(panel, id);
+          move.hidden = slot === "main" && !side && !bottom;
+          move.title = move.ariaLabel = slot === "main" ? "Swap main and secondary panels" : "Move pane to " + (slot === "side" ? "bottom" : "side");
+          collapse.hidden = close.hidden = slot === "main";
+          expand.textContent = showMax ? "❐" : "□";
+          expand.title = expand.ariaLabel = showMax ? "Restore panes" : "Maximize pane";
+        } else {
+          delete panel.dataset.glowArea;
+          panel.style.removeProperty("grid-area");
+        }
+      }
+      updateMenu();
+    },
+    hide: closeMenu,
+  };
+}
+
+const workspaceCSS = `
+  #glow-workspace-button, .glow-pane-header, .glow-splitter { display:none; }
+  #mdt-root.glow-landscape #glow-workspace-button {
+    display:block; min-width:38px; border:0; color:var(--acc); background:transparent;
+    font:18px var(--ui); cursor:pointer;
+  }
+  #glow-workspace-button:hover, #glow-workspace-button[aria-expanded="true"] { background:var(--bg3) !important; }
+  #glow-workspace-menu {
+    position:fixed; width:310px; z-index:2147483647; padding:12px; display:grid; gap:8px;
+    color:var(--wht); background:var(--bg1); border:1px solid var(--bdr); border-radius:6px;
+    box-shadow:0 8px 25px var(--glow-shadow, #0009); font:13px var(--ui);
+  }
+  #glow-workspace-menu label { display:grid; grid-template-columns:minmax(95px, 1fr) minmax(0, 1.4fr); align-items:center; gap:8px; }
+  #glow-workspace-menu :is(input, select) {
+    width:100%; min-height:34px; color:inherit; background:var(--bg2); border:1px solid var(--bdr);
+    border-radius:4px; font:inherit; padding-inline:5px;
+  }
+  .glow-workspace-actions { display:flex; flex-wrap:wrap; gap:6px; }
+  .glow-workspace-actions button { min-height:32px; padding:4px 8px; }
+  #mdt-root.glow-landscape:not(.mdt-maximized, .glow-keyboard, .mdt-picking)[data-glow-dock="left"],
+  #mdt-root.glow-landscape:not(.mdt-maximized, .glow-keyboard, .mdt-picking)[data-glow-dock="right"] {
+    top:var(--glow-view-top); bottom:auto; width:calc(var(--glow-view-width) * .76);
+    height:var(--glow-view-full-height) !important; min-height:0; max-height:none;
+    padding-top:min(env(safe-area-inset-top, 0px), calc(var(--glow-view-full-height) * .15));
+  }
+  #mdt-root.glow-landscape:not(.mdt-maximized, .glow-keyboard, .mdt-picking)[data-glow-dock="left"] { padding-right:0; border-right:1px solid var(--bdr); }
+  #mdt-root.glow-landscape:not(.mdt-maximized, .glow-keyboard, .mdt-picking)[data-glow-dock="right"] {
+    left:calc(var(--glow-view-left) + var(--glow-view-width) * .24); padding-left:0; border-left:1px solid var(--bdr);
+  }
+  #mdt-root.glow-landscape:not(.mdt-maximized, .glow-keyboard, .mdt-picking)[data-glow-dock="left"] #mdt-handle,
+  #mdt-root.glow-landscape:not(.mdt-maximized, .glow-keyboard, .mdt-picking)[data-glow-dock="right"] #mdt-handle { display:none; }
+  #mdt-root.glow-landscape #mdt-panels {
+    display:grid; min-width:0; grid-template: "main" minmax(0,1fr) / minmax(0,1fr);
+  }
+  #mdt-root.glow-landscape #mdt-panels.glow-with-side {
+    grid-template: "main column side" minmax(0,1fr) / minmax(0,var(--glow-cols)) 14px minmax(0,var(--glow-cols-rest));
+  }
+  #mdt-root.glow-landscape #mdt-panels.glow-with-bottom {
+    grid-template: "main" minmax(0,var(--glow-rows)) "row" 14px "bottom" minmax(0,var(--glow-rows-rest)) / minmax(0,1fr);
+  }
+  #mdt-root.glow-landscape #mdt-panels.glow-with-side.glow-with-bottom {
+    grid-template: "main column side" minmax(0,var(--glow-rows)) "row row row" 14px "bottom bottom bottom" minmax(0,var(--glow-rows-rest))
+      / minmax(0,var(--glow-cols)) 14px minmax(0,var(--glow-cols-rest));
+  }
+  #mdt-root.glow-landscape #mdt-panels > .mdt-panel { min-width:0; }
+  #mdt-root.glow-landscape .glow-pane-header {
+    display:flex; flex:none; min-height:30px; align-items:center; gap:2px; padding-inline:8px 3px;
+    background:var(--bg1); border-bottom:1px solid var(--bdr); font:12px var(--ui);
+  }
+  .glow-pane-header > span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .glow-pane-header > button { min-width:30px; height:29px; padding:0; font-size:15px; }
+  .glow-pane-header > button[hidden] { display:none; }
+  #mdt-root.glow-landscape .glow-with-side #glow-split-columns,
+  #mdt-root.glow-landscape .glow-with-bottom #glow-split-rows { display:grid; place-items:center; background:var(--bg1); touch-action:none; user-select:none; }
+  #glow-split-columns { grid-area:column; cursor:col-resize; }
+  #glow-split-rows { grid-area:row; cursor:row-resize; }
+  .glow-splitter::after { content:""; background:var(--bdr); pointer-events:none; }
+  #glow-split-columns::after { width:2px; height:100%; }
+  #glow-split-rows::after { height:2px; width:100%; }
+  .glow-splitter:hover::after, .glow-splitter:focus-visible::after, .glow-splitter:active::after { background:var(--acc); }
+  #mdt-root.glow-landscape #mdt-net-detail-tabs { overflow-x:auto; }
+  #mdt-root.glow-landscape #p-network.glow-wide-panel.on {
+    display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); grid-template-rows:auto auto auto auto minmax(0,1fr) auto;
+  }
+  #mdt-root.glow-landscape #p-network.glow-wide-panel:not(:has(#mdt-net-detail.on)) { grid-template-columns:minmax(0,1fr) 0; }
+  #mdt-root.glow-landscape #p-network.glow-wide-panel > :not(#mdt-net-detail) { grid-column:1; min-width:0; }
+  #mdt-root.glow-landscape #p-network.glow-wide-panel > .glow-pane-header { grid-column:1 / -1; }
+  #mdt-root.glow-landscape #p-network.glow-wide-panel > #mdt-net-detail.on {
+    grid-column:2; grid-row:2 / -1; max-height:none; min-width:0; border-top:none; border-left:1px solid var(--bdr);
+  }
+  #mdt-root.glow-landscape #p-elements.glow-wide-panel #mdt-dom-split { flex-direction:row; }
+  #mdt-root.glow-landscape #p-elements.glow-wide-panel #mdt-dom-tree { min-width:0; min-height:0; }
+  #mdt-root.glow-landscape #p-elements.glow-wide-panel #mdt-dom-side {
+    height:auto; width:0; border:0; max-height:none; max-width:calc(100% - 146px);
+  }
+  #mdt-root.glow-landscape #p-elements.glow-wide-panel #mdt-dom-side.on {
+    width:var(--glow-style-width, 48%); height:auto; border-left:1px solid var(--bdr);
+  }
+  #mdt-root.glow-landscape #p-elements.glow-wide-panel #mdt-dom-gutter { width:14px; height:auto; margin:0; border:0; cursor:col-resize; justify-content:center; }
+  #mdt-root.glow-landscape #p-elements.glow-wide-panel #mdt-dom-gutter .mdt-grip { width:2px; height:100%; }
+  #mdt-root.glow-landscape #p-elements.glow-wide-panel .mdt-splitting * { cursor:col-resize !important; }
+  #mdt-root.glow-landscape #p-storage.glow-wide-panel #mdt-app-nav { width:min(180px, 35%); }
+  #mdt-root.glow-landscape #p-storage.glow-wide-panel #mdt-app-mob-toggle { display:none; }
+  #mdt-root.glow-landscape #mdt-perf-scroll { grid-template-columns:repeat(auto-fit, minmax(min(100%, 235px), 1fr)); display:grid; align-content:start; }
+  .glow-har-compare { position:fixed; z-index:2147483647; width:475px; padding:12px; border:1px solid var(--bdr);
+    border-radius:6px; background:var(--bg1); color:var(--wht); font:13px var(--ui); }
+  .glow-har-compare label { display:block; margin-bottom:8px; }
+  .glow-har-compare input { display:block; color:inherit; max-width:100%; margin-top:6px; }
+  .glow-dom-diagnostics { flex:1; overflow:auto; padding:8px; }
+  #mdt-root.glow-landscape #p-sources.glow-wide-panel #mdt-src-split { flex-direction:row; }
+  #mdt-root.glow-landscape #p-sources.glow-wide-panel :is(#mdt-src-nav,#mdt-src-dbg) {
+    height:auto !important; max-height:none !important; width:min(185px, 26%) !important;
+  }
+  #mdt-root.glow-landscape #p-sources.glow-wide-panel :is(#mdt-src-nav,#mdt-src-dbg).collapsed { width:0 !important; }
+  #mdt-root.glow-landscape #p-sources.glow-wide-panel #mdt-src-editor-wrap { min-width:0; }
+  .glow-observed-timeline { grid-column:1 / -1; }
+  #mdt-root.glow-landscape .glow-observed-timeline { grid-row:1; }
+  .glow-timeline-list { display:grid; gap:4px; max-height:230px; overflow:auto; }
+  .glow-timeline-row { display:grid; grid-template-columns:minmax(118px,1fr) minmax(60px,2fr); gap:6px; align-items:center; }
+  .glow-timeline-row > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .glow-timeline-row i { display:block; height:8px; background:var(--acc); border-radius:2px; }
+  .glow-timeline-track { background:var(--bg3); }
+  .glow-observed-timeline select { background:var(--bg2); color:var(--wht); border:1px solid var(--bdr); margin-block:4px; }
+`;
 
 function installPageHooks() {
 /* Page-world diagnostic hooks adapted from MobiDevTools 4.5.2 (MIT). */
@@ -8070,7 +8683,7 @@ function mountPanel() {
 /* Glow panel, adapted from MobiDevTools 4.5.2 (MIT). */
 (function () {
   "use strict";
-  const MDT_VERSION = "4.5.10";
+  const MDT_VERSION = "4.6.0";
   const PANEL_T0 = Date.now();
 
   /* ═══════════════════════════════════════════════════════════
@@ -8091,7 +8704,7 @@ function mountPanel() {
   HOST.style.setProperty("all", "initial", "important");
   HOST.style.setProperty("display", "contents", "important");
   const SHADOW = HOST.attachShadow({ mode: "closed" });
-  installStyle(SHADOW, modules.MDT_STYLES(IS_MOBILE, IS_IOS).replace(/:root\s*\{/g, ":host {"));
+  installStyle(SHADOW, modules.MDT_STYLES(IS_MOBILE, IS_IOS).replace(/:root\s*\{/g, ":host {") + workspaceCSS);
   /* Shadow-aware lookups for code that used document.* on our own UI */
   const $q = (sel) => SHADOW.querySelector(sel);
   const isToolNode = node => node?.matches?.(glowSurfaceSelector);
@@ -8107,7 +8720,7 @@ function mountPanel() {
   });
   /* Close a floating menu on a click/tap anywhere else (inside or outside the panel) */
   let activeDismiss;
-  function onOutsideClick(menuEl, close) {
+  function onOutsideClick(menuEl, close, anchor) {
     activeDismiss?.();
     const scope = new AbortController();
     const opts = { capture: true, signal: scope.signal };
@@ -8120,7 +8733,7 @@ function mountPanel() {
     activeDismiss = finish;
     // The event that opened the menu is already past capture when this runs.
     SHADOW.addEventListener("click", event => {
-      if (!event.composedPath().includes(menuEl)) finish();
+      if (!event.composedPath().includes(menuEl) && !event.composedPath().includes(anchor)) finish();
     }, opts);
     document.addEventListener("click", event => { if (event.target !== HOST) finish(); }, opts);
     document.addEventListener("keydown", event => { if (event.key === "Escape") finish(); }, opts);
@@ -8264,7 +8877,7 @@ function mountPanel() {
   const SETTINGS_KEY = "mdtSettings";
   const SET = {
     preserveLog: false, maskCredentials: false, timestamps: false, groupSim: true, logXHR: false, showNetErrors: true,
-    acHistory: true, eagerEval: true, keepHistory: true, preserveNet: false, autoBeautify: true,
+    acHistory: true, eagerEval: true, keepHistory: true, historyAcrossReload: false, preserveNet: false, autoBeautify: true,
     panelHeight: 0, panelMaximized: false, lastTab: "console",
     watches: [], tabOrder: [], hiddenTabs: [], domSide: 0, aiOn: true, aiBubbles: true, aiExplain: ""
   };
@@ -8284,12 +8897,27 @@ function mountPanel() {
   function mdtCred(url) {
     try { return new URL(url, location.href).origin === location.origin ? "include" : "omit"; } catch (e) { return "omit"; }
   }
-  /* Console history stays within the current document. */
+  /* Opt-in persistence is scoped to the current origin and tab. */
+  const historySessionKey = "glow:console-command-history";
   function saveHistory() {
-    try {
-      if (SET.keepHistory === false) glowRuntime.settings.remove("mdtHistory").catch(function () {});
-      else glowRuntime.settings.set({ mdtHistory: ST.history.slice(-300) }).catch(function () {});
-    } catch (e) {}
+    if (!SET.keepHistory) {
+      void glowRuntime.settings.remove("mdtHistory");
+      writeSession(historySessionKey, null);
+      return;
+    }
+    const recent = ST.history.slice(-300);
+    void glowRuntime.settings.set({ mdtHistory: recent });
+    let units = 0;
+    const retained = [];
+    if (SET.historyAcrossReload) {
+      for (let index = recent.length - 1; index >= 0; index--) {
+        const command = recent[index];
+        if (command.length > 8192 || units + command.length > 65536) continue;
+        units += command.length;
+        retained.unshift(command);
+      }
+    }
+    writeSession(historySessionKey, SET.historyAcrossReload ? retained : null);
   }
 
   /* ═══════════════════════════════════════════════════════════
@@ -8383,7 +9011,7 @@ function mountPanel() {
   const domSide = el("div"); domSide.id="mdt-dom-side"; domSplit.appendChild(domSide);
   /* Sidebar tabs */
   const stylesTabs = el("div"); stylesTabs.id="mdt-styles-tabs"; domSide.appendChild(stylesTabs);
-  const STABS = [["styles","Styles"],["computed","Computed"],["layout","Layout"],["listeners","Event Listeners"]];
+  const STABS = [["styles","Styles"],["computed","Computed"],["layout","Layout"],["listeners","Event Listeners"],["diagnostics","Diagnostics"]];
   let activeStyleTab = "styles";
   STABS.forEach(([id, label]) => {
   const b = el("button","mdt-stab"+(id==="styles"?" on":""));
@@ -8396,19 +9024,33 @@ function mountPanel() {
     stylesBody.style.display    = (id === "styles" || id === "layout") ? "block" : "none";
     computedBody.style.display  = id === "computed"  ? "block" : "none";
     listenersBody.style.display = id === "listeners" ? "block" : "none";
+    domDiagnostics.hidden = id !== "diagnostics";
     var target = ST.domSel || document.body;
     if (id === "styles") showStylesPanel(target, sfInput.value || "");
     else if (id === "layout") showLayoutPanel(target);
     else if (id === "computed") showComputedPanel(target);
     else if (id === "listeners") showListenersPanel(target);
+    else if (id === "diagnostics") renderDomDiagnostics(target);
   });
   stylesTabs.appendChild(b);
 });
   /* Filter bar */
   const stylesFilter = el("div"); stylesFilter.id="mdt-styles-filter"; domSide.appendChild(stylesFilter);
   const sfInput = el("input"); sfInput.placeholder="Filter"; sfInput.addEventListener("input",()=>{ if(ST.domSel)showStylesPanel(ST.domSel,sfInput.value); }); stylesFilter.appendChild(sfInput);
-  const sfHov = el("button","mdt-sf-btn"); sfHov.textContent=":hov"; sfHov.title="Toggle :hover state"; sfHov.addEventListener("click",()=>sfHov.classList.toggle("on")); stylesFilter.appendChild(sfHov);
-  const sfCls = el("button","mdt-sf-btn"); sfCls.textContent=".cls"; sfCls.title="Toggle class editor"; sfCls.addEventListener("click",()=>sfCls.classList.toggle("on")); stylesFilter.appendChild(sfCls);
+  const sfHov = el("button", "mdt-sf-btn");
+  sfHov.textContent = ":hov";
+  sfHov.title = "Preview CSS rules for :hover";
+  sfHov.setAttribute("aria-pressed", "false");
+  sfHov.addEventListener("click", () => {
+    sfHov.setAttribute("aria-pressed", String(sfHov.classList.toggle("on")));
+    refreshStyles();
+  });
+  stylesFilter.append(sfHov);
+  const sfCls = el("button", "mdt-sf-btn");
+  sfCls.textContent = ".cls";
+  sfCls.title = "Edit selected element classes";
+  sfCls.addEventListener("click", () => stylesBody.querySelector("[data-glow-class-editor] .mdt-style-val")?.click());
+  stylesFilter.append(sfCls);
   const sfNew = el("button","mdt-sf-btn"); sfNew.textContent="+"; sfNew.title="New style rule for the selected element"; sfNew.addEventListener("click",function(){ if (ST.domSel) addNewRule(ST.domSel); }); stylesFilter.appendChild(sfNew);
   /* Styles body */
   const stylesBody = el("div"); stylesBody.id="mdt-styles-body"; domSide.appendChild(stylesBody);
@@ -8416,6 +9058,54 @@ function mountPanel() {
   const listenersBody = el("div"); listenersBody.id="mdt-listeners-body";
 listenersBody.style.cssText = "flex:1;overflow-y:auto;display:none;scrollbar-width:thin;-webkit-overflow-scrolling:touch;";
 domSide.appendChild(listenersBody);
+  const domDiagnostics = el("div", "glow-dom-diagnostics");
+  domDiagnostics.hidden = true;
+  domSide.append(domDiagnostics);
+  function renderDomDiagnostics(node) {
+    domDiagnostics.replaceChildren();
+    if (!(node instanceof Element)) return;
+    const section = title => domDiagnostics.append(sp("mdt-dsec", title));
+    function entry(label, value) {
+      const line = el("div", "mdt-drow");
+      line.append(sp("mdt-dk", label), sp("mdt-dv", String(value)));
+      domDiagnostics.append(line);
+    }
+    section("Accessibility signals");
+    entry("Element", node.localName);
+    entry("Declared role", node.getAttribute("role") || "No explicit role");
+    entry("Keyboard tab index", node.tabIndex);
+    entry("ARIA label attribute", node.getAttribute("aria-label") ?? "Absent");
+    const ids = node.getAttribute("aria-labelledby")?.trim().split(/\s+/).filter(Boolean).slice(0, 10) || [];
+    for (const id of ids) {
+      const ref = node.getRootNode().getElementById?.(id);
+      entry("Label reference", id + (ref ? " · found" : " · missing"));
+    }
+    entry("In an aria-hidden subtree", node.closest('[aria-hidden="true"]') ? "Yes" : "No in this tree");
+    entry("In an inert subtree", node.closest("[inert]") ? "Yes" : "No in this tree");
+    entry("Alt attribute", node.getAttribute("alt") ?? "Absent");
+    domDiagnostics.append(sp("mdt-net-note", "DOM attributes and properties. The browser accessibility tree and computed accessible name require an inspector backend."));
+    section("Web Animations");
+    if (!glowRuntime.configure().animationInspection) {
+      entry("Status", "Unavailable in this browser");
+      return;
+    }
+    const animations = node.getAnimations().slice(0, 30);
+    if (!animations.length) entry("Status", "No animations exposed for this element");
+    for (const animation of animations) {
+      const name = animation.animationName || animation.transitionProperty || animation.id || "Animation";
+      const timing = animation.effect?.getComputedTiming();
+      const time = typeof animation.currentTime === "number" ? animation.currentTime.toFixed(1) + " ms" : "Time unavailable";
+      const progress = typeof timing?.progress === "number" ? " · " + Math.round(timing.progress * 100) + "%" : "";
+      entry(name, animation.playState + " · " + time + progress);
+    }
+    domDiagnostics.append(actionRefresh("Refresh diagnostics", () => renderDomDiagnostics(node)));
+  }
+  function actionRefresh(label, run) {
+    const button = el("button", "mdt-tbtn");
+    button.textContent = label;
+    button.addEventListener("click", run);
+    return button;
+  }
   const domSideInner = stylesBody; // alias for compatibility
 
   /* ── Resizable Styles sidebar (like Chrome's Elements splitter) ──
@@ -8431,13 +9121,14 @@ domSide.appendChild(listenersBody);
   domGut.title = "Drag to resize · double-tap: small / medium / large";
   domSplit.insertBefore(domGut, domSide);
   const SIDE_MIN = IS_MOBILE ? 96 : 200;
-  function sideRoom() { const r = domSplit.getBoundingClientRect(); return IS_MOBILE ? r.height - 64 : r.width - 140; }
-  function sideNow() { return IS_MOBILE ? domSide.offsetHeight : domSide.offsetWidth; }
+  function stackStyles() { return IS_MOBILE && !(workspace.enabled && pElements.classList.contains("glow-wide-panel")); }
+  function sideRoom() { const r = domSplit.getBoundingClientRect(); return stackStyles() ? r.height - 64 : r.width - 140; }
+  function sideNow() { return stackStyles() ? domSide.offsetHeight : domSide.offsetWidth; }
   function setSide(px, save) {
     px = Math.round(Math.max(SIDE_MIN, Math.min(px, Math.max(SIDE_MIN, sideRoom()))));
-    domSplit.style.setProperty("--mdt-side", px + "px");
+    domSplit.style.setProperty(workspace.enabled && !stackStyles() ? "--glow-style-width" : "--mdt-side", px + "px");
     domGut.setAttribute("aria-valuenow", String(px));
-    if (save) { SET.domSide = px; saveSettings(); }
+    if (save && (!workspace.enabled || stackStyles())) { SET.domSide = px; saveSettings(); }
   }
   if (SET.domSide > 0) domSplit.style.setProperty("--mdt-side", SET.domSide + "px");
   new MutationObserver(function () { domSplit.classList.toggle("mdt-side-on", domSide.classList.contains("on")); })
@@ -8450,7 +9141,7 @@ domSide.appendChild(listenersBody);
     if (now - _sgTap < 450) {                          /* double tap: cycle sizes */
       _sgTap = 0;
       const room = sideRoom(), cur = sideNow();
-      const steps = IS_MOBILE ? [0.3, 0.55, 0.85].map(function (f) { return Math.round((room + 64) * f); })
+      const steps = stackStyles() ? [0.3, 0.55, 0.85].map(function (f) { return Math.round((room + 64) * f); })
                               : [280, Math.round((room + 140) * 0.45), Math.round((room + 140) * 0.7)];
       const lim = Math.max(SIDE_MIN, room);
       for (let i = 0; i < steps.length; i++) steps[i] = Math.min(lim, steps[i]);
@@ -8467,7 +9158,7 @@ domSide.appendChild(listenersBody);
   domGut.addEventListener("pointermove", function (e) {
     if (!sg || e.pointerId !== sg.id) return;
     e.preventDefault();
-    const d = IS_MOBILE ? sg.y - e.clientY : sg.x - e.clientX;   /* up / left = bigger */
+    const d = stackStyles() ? sg.y - e.clientY : sg.x - e.clientX;   /* up / left = bigger */
     if (Math.abs(d) > 3) sg.moved = true;
     sg.target = sg.start + d;
     if (_sgRaf) return;
@@ -8484,7 +9175,7 @@ domSide.appendChild(listenersBody);
   domGut.addEventListener("pointercancel", endSide);
   domGut.addEventListener("lostpointercapture", endSide);
   domGut.addEventListener("keydown", function (e) {
-    const grow = IS_MOBILE ? "ArrowUp" : "ArrowLeft", shrink = IS_MOBILE ? "ArrowDown" : "ArrowRight";
+    const grow = stackStyles() ? "ArrowUp" : "ArrowLeft", shrink = stackStyles() ? "ArrowDown" : "ArrowRight";
     let v = null;
     if (e.key === grow) v = sideNow() + 16;
     else if (e.key === shrink) v = sideNow() - 16;
@@ -8513,6 +9204,7 @@ domSide.appendChild(listenersBody);
     ["Mask common credentials in network and storage", "maskCredentials"],
     ["Eager evaluation",                     "eagerEval"],
     ["Remember console history on this page",             "keepHistory"],
+    ["Save command text in this tab’s site storage across reloads", "historyAcrossReload"],
   ];
   const conChecks = {};
   CON_SETTINGS.forEach(function (cfg) {
@@ -8525,7 +9217,7 @@ domSide.appendChild(listenersBody);
       if (key === "preserveLog") { try { glowRuntime.send({ action: "setPreserve", preserveLog: cb.checked }).catch(function () {}); } catch (e) {} }
       if (key === "timestamps" || key === "groupSim") { _needFull = true; renderLogs(); }
       if (key === "maskCredentials") setMask(cb.checked);
-      if (key === "keepHistory") saveHistory();
+      if (key === "keepHistory" || key === "historyAcrossReload") saveHistory();
       if (key === "eagerEval") renderPreview();
     });
     conChecks[key] = cb;
@@ -8541,7 +9233,7 @@ domSide.appendChild(listenersBody);
       }
     });
     CON_SETTINGS.forEach(function (cfg) { const k = cfg[1]; ST[k] = SET[k]; if (conChecks[k]) conChecks[k].checked = !!SET[k]; });
-    if (SET.panelHeight > 150) root.style.height = SET.panelHeight + "px";
+    restoreDockHeight();
     updateMaximizeControl();
     syncPanelViewport();
     if (netPreserve) netPreserve.checked = !!SET.preserveNet;
@@ -8810,7 +9502,7 @@ domSide.appendChild(listenersBody);
   }
   function watchLoop() {
     clearTimeout(_watchT);
-    if (ST.watches.length && ST.activeTab === "sources" && !ST.srcDbgCollapsed && visible) refreshWatches();
+    if (ST.watches.length && panelShown("sources") && !ST.srcDbgCollapsed && visible) refreshWatches();
     _watchT = setTimeout(watchLoop, 1500);
   }
   setTimeout(watchLoop, 1500);
@@ -9224,6 +9916,11 @@ domSide.appendChild(listenersBody);
   maskButton.addEventListener("click", () => { setMask(!SET.maskCredentials); saveSettings(); });
   netTB.appendChild(maskButton);
   const netExp = el("button","mdt-tbtn"); netExp.title="Export HAR"; netExp.appendChild(svg(["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4","M7 10l5 5 5-5","M12 15V3"])); netExp.addEventListener("click",exportHAR); netTB.appendChild(netExp);
+  const compareHarButton = el("button", "mdt-chip");
+  compareHarButton.textContent = "Compare HAR";
+  compareHarButton.title = "Compare a local HAR file with the current capture";
+  compareHarButton.addEventListener("click", openHarComparison);
+  netTB.append(compareHarButton);
   const bodyBudget = el("select", "mdt-chip");
   bodyBudget.setAttribute("aria-label", "Response body cache limit");
   bodyBudget.title = "Response body cache limit";
@@ -9347,7 +10044,8 @@ domSide.appendChild(listenersBody);
     handle.setAttribute("aria-valuemin", String(minH(maximum)));
     handle.setAttribute("aria-valuemax", String(maximum));
     if (visible) applyBodyPadding(size);
-    SET.panelHeight = size;
+    if (workspace.enabled) workspace.setHeight(size);
+    else SET.panelHeight = size;
     saveSettings();
     if (animate) {
       heightTransitionTimer = setTimeout(() => root.classList.remove("mdt-height-transition"), 180);
@@ -9516,10 +10214,7 @@ domSide.appendChild(listenersBody);
     if (!wasVisible) {
       if (closed) resumeDebuggerCapture();
       setMask(SET.maskCredentials);
-      if (pluginState[ST.activeTab]) showPlugin(ST.activeTab);
-      if (ST.activeTab === "perf") renderPerf();
-      if (visible && ST.activeTab === "network") flushNet();
-      if (ST.activeTab === "console") flushLogs();
+      syncWorkspacePanels();
       resumeLayoutOverlays();
     }
     void glowRuntime.send({ action: "panelStateChanged", visible: true });
@@ -9537,7 +10232,9 @@ domSide.appendChild(listenersBody);
     if (focused) focused.blur();
     root.classList.remove("open");
     root.inert = true;
-    if (wasVisible && pluginState[ST.activeTab]) pluginHook(ST.activeTab, "onHide");
+    workspace.hide();
+    mapLookup?.abort();
+    if (wasVisible) syncWorkspacePanels();
     if (_fraf != null) { cancelAnimationFrame(_fraf); _fraf = null; }
     suspendLayoutOverlays();
     updateSel();
@@ -9586,6 +10283,7 @@ domSide.appendChild(listenersBody);
     spacerHeight = 0;
   }
   function applyBodyPadding(height = root.offsetHeight) {
+    if (workspace.enabled && root.dataset.glowDock !== "bottom" && !SET.panelMaximized) height = 0;
     if (!spacer) {
       spacer = document.createElement("glow-page-spacer");
       spacer.setAttribute("aria-hidden", "true");
@@ -9686,13 +10384,66 @@ function closeDevTools(silent) {
     modules.MDT_PLUGINS.onRegister(function (def) { addPluginTab(def); });
   }
 
-  function switchTab(id) {
+  const workspace = createWorkspace({
+    root, grid: panelsEl, tools: tbActions, panels: PANEL_MAP,
+    available: visibleTabIds, title: id => tabEls[id]?.dataset.label || id,
+    onLayout: id => id && id !== ST.activeTab ? switchTab(id) : syncWorkspacePanels(),
+    placeMenu: placeContextMenu, outside: onOutsideClick,
+  });
+  const shownPanels = new Set();
+  let keyboardPanel = "";
+  let portraitTab = "";
+  const readyPanels = new Set();
+  const paneObserver = new ResizeObserver(records => {
+    for (const { target, contentRect } of records) {
+      const wide = workspace.enabled && contentRect.width >= (target === pNetwork ? 650 : 480);
+      target.classList.toggle("glow-wide-panel", wide);
+      if (target === pElements) domGut.setAttribute("aria-orientation", stackStyles() ? "horizontal" : "vertical");
+    }
+  });
+  for (const panel of [pElements, pNetwork, pStorage, pSources]) paneObserver.observe(panel);
+
+  function restoreDockHeight() {
+    const height = workspace.enabled ? workspace.height : SET.panelHeight;
+    root.style.height = height > 0 ? height + "px" : "";
+  }
+
+  function panelShown(id) { return visible && workspace.has(id); }
+  function syncWorkspacePanels() {
+    workspace.render(ST.activeTab, keyboardPanel);
+    for (const id of shownPanels) {
+      if (panelShown(id)) continue;
+      shownPanels.delete(id);
+      if (pluginState[id]) pluginHook(id, "onHide");
+      if (id === "perf" && _fraf != null) { cancelAnimationFrame(_fraf); _fraf = null; }
+    }
+    if (!visible) return;
+    for (const id of Object.keys(PANEL_MAP)) {
+      if (!panelShown(id) || shownPanels.has(id)) continue;
+      shownPanels.add(id);
+      if (id === "perf") renderPerf();
+      if (id === "storage" && !readyPanels.has(id)) renderStorage();
+      if (id === "ua") renderUA();
+      if (id === "guide" && !readyPanels.has(id)) renderGuide();
+      if (id === "elements" && !domTree.children.length) renderDom(document.documentElement);
+      if (id === "sources") collectSources();
+      if (id === "network") flushNet();
+      if (id === "console") flushLogs();
+      if (pluginState[id]) showPlugin(id);
+      readyPanels.add(id);
+    }
+    if (!keyboardPanel) applyBodyPadding();
+  }
+
+  function switchTab(id, fromRotation = false) {
     if (!PANEL_MAP[id]) id = "console";
     if (Array.isArray(SET.hiddenTabs) && SET.hiddenTabs.indexOf(id) >= 0) {
       SET.hiddenTabs = SET.hiddenTabs.filter(function (x) { return x !== id; }); saveSettings(); applyTabLayout();
     }
     const prev = ST.activeTab;
+    const showStorageAgain = id === "storage" && !panelShown(id) && readyPanels.has(id) && !fromRotation;
     ST.activeTab = id;
+    if (!fromRotation) workspace.keepTab(id, prev);
     for (const [key, button] of Object.entries(tabEls)) {
       const selected = key === id;
       button.classList.toggle("on", selected);
@@ -9703,7 +10454,7 @@ function closeDevTools(silent) {
     for (const [key, panel] of Object.entries(PANEL_MAP)) {
       panel.setAttribute("role", "tabpanel");
       panel.setAttribute("aria-label", tabEls[key]?.dataset.label || key);
-      panel.classList.toggle("on", key === id);
+
     }
     if (tabEls[id]) {
       const button = tabEls[id].getBoundingClientRect();
@@ -9711,22 +10462,10 @@ function closeDevTools(silent) {
       if (button.left < strip.left) tabStrip.scrollLeft += button.left - strip.left;
       else if (button.right > strip.right) tabStrip.scrollLeft += button.right - strip.right;
     }
-    if (prev && prev !== id && pluginState[prev]) pluginHook(prev, "onHide");
-    if (id==="perf") renderPerf();
-    if (id==="storage") renderStorage();
-    if (id==="ua") renderUA();
-    if (id==="guide") renderGuide();
-    if (id==="elements") {
-      if (!domTree.children.length) renderDom(document.documentElement);
-      if (ST.domSel) { domSide.classList.add("on"); showStylesPanel(ST.domSel,""); updateBreadcrumb(ST.domSel); }
-    }
-    if (id==="sources") { collectSources(); }
-    if (id==="network") flushNet();
-    if (id==="console") flushLogs();
-    if (pluginState[id] && visible) showPlugin(id);
-    if (id !== "guide" && SET.lastTab !== id) { SET.lastTab = id; saveSettings(); }
+    syncWorkspacePanels();
+    if (showStorageAgain) loadAppSection(appCurrentSection);
+    if (!fromRotation && !workspace.enabled && id !== "guide" && SET.lastTab !== id) { SET.lastTab = id; saveSettings(); }
   }
-
 
   /* ═══════════════════════════════════════════════════════════
      4.3 — PANEL CUSTOMIZATION (Chrome DevTools "More tools" style)
@@ -9762,6 +10501,7 @@ function closeDevTools(silent) {
     } else h = h.filter(function (x) { return x !== id; });
     SET.hiddenTabs = h; saveSettings(); applyTabLayout();
     if (hide && ST.activeTab === id) switchTab(visibleTabIds()[0]);
+    else if (workspace.enabled) syncWorkspacePanels();
     return true;
   }
   function resetTabLayout() { SET.tabOrder = []; SET.hiddenTabs = []; saveSettings(); applyTabLayout(); }
@@ -10074,7 +10814,7 @@ function closeDevTools(silent) {
   let _rt = null;
   function schedRender() {
     if (_rt) return;
-    _rt = requestAnimationFrame(function () { _rt = null; if (visible && ST.activeTab === "console") flushLogs(); });
+    _rt = requestAnimationFrame(function () { _rt = null; if (visible && panelShown("console")) flushLogs(); });
   }
   function passes(e) {
     const lvl = ST.logFilter || "all";
@@ -10234,6 +10974,16 @@ function closeDevTools(silent) {
       const srcEl = el("span", "mdt-le-src"); srcEl.textContent = e.src.label; srcEl.title = e.src.url + ":" + e.src.line;
       srcEl.addEventListener("click", function (ev) { ev.stopPropagation(); openSourceAt(e.src.url, e.src.line); });
       meta.appendChild(srcEl);
+      if (e.src.col && /^https?:/.test(e.src.url)) {
+        const mapped = el("button", "mdt-style-action-btn");
+        mapped.textContent = "↪";
+        mapped.title = mapped.ariaLabel = "Open original source from map";
+        mapped.addEventListener("click", event => {
+          event.stopPropagation();
+          void showOriginalSource(e.src.url, e.src.line, e.src.col);
+        });
+        meta.append(mapped);
+      }
     } else if (e.restored && e.srcLabel) meta.appendChild(sp("mdt-le-src", e.srcLabel));
     if ((e.type === "error" || e.type === "warn") && modules.MDT_AI && aiExplainOn()) {
       const ask = el("button", "mdt-ai-ask");
@@ -10912,6 +11662,9 @@ function closeDevTools(silent) {
       const keyboard = IS_MOBILE && Boolean(focused) && Math.max(innerHeight, referenceHeight) - unzoomedHeight >= 72;
       const sourceEditor = active?.matches(".mdt-snip-ta") ? active : null;
       const compactEditing = IS_MOBILE && Boolean(sourceEditor) && (keyboard || height < 420);
+      const previousKeyboard = keyboardPanel;
+      keyboardPanel = keyboard && active ? Object.keys(PANEL_MAP).find(id => PANEL_MAP[id].contains(active)) || "" : "";
+      const changedOrientation = workspace.orient(workspaceLandscape(innerWidth, innerHeight, vv?.width || innerWidth));
 
       root.style.setProperty("--glow-view-top", top + "px");
       const left = vv?.offsetLeft || 0;
@@ -10928,6 +11681,14 @@ function closeDevTools(silent) {
         left: left + "px", top: top + "px", width: width + "px", height: height + "px",
       });
 
+      if (changedOrientation) {
+        if (workspace.enabled) portraitTab = ST.activeTab;
+        restoreDockHeight();
+        const target = workspace.enabled ? workspace.main : portraitTab;
+        if (target && target !== ST.activeTab && visibleTabIds().includes(target)) switchTab(target, true);
+        else syncWorkspacePanels();
+      } else if (keyboardPanel !== previousKeyboard) syncWorkspacePanels();
+
       if (active === replEl) keepCaretVisible();
       if (sourceEditor) {
         const editorHeight = sourceEditor.clientHeight;
@@ -10935,9 +11696,9 @@ function closeDevTools(silent) {
         lastSourceEditorHeight = editorHeight;
       }
       lastSourceEditor = sourceEditor;
-      if (!keyboard && !compactEditing && root.offsetHeight !== desiredSpacerHeight) applyBodyPadding();
+      if (!keyboard && !compactEditing && (!workspace.enabled || root.dataset.glowDock === "bottom" || SET.panelMaximized) && root.offsetHeight !== desiredSpacerHeight) applyBodyPadding();
       updateSel();
-      if (ST.activeTab === "ua") renderUA();
+      if (panelShown("ua")) renderUA();
     });
   }
   function keepSourceCaretVisible(editor) {
@@ -11350,6 +12111,7 @@ function closeDevTools(silent) {
   let _netTokens = [];
   let networkRevision = 0;
   const networkDisplayCache = new WeakMap();
+  const graphqlInputs = new WeakMap();
   function networkDisplay(entry) {
     if (!SET.maskCredentials) return entry;
     if (!networkDisplayCache.has(entry)) networkDisplayCache.set(entry, maskedNetwork(entry));
@@ -11364,11 +12126,12 @@ function closeDevTools(silent) {
     _netNeedFull = true;
     schedNet();
     if (ST.netSel) renderNetDetail();
-    if (ST.activeTab === "storage") loadAppSection(appCurrentSection);
+    if (panelShown("storage")) loadAppSection(appCurrentSection);
   }
   function closeNetDetail() {
     netDetail.classList.remove("on");
     ST.netSel = null;
+    glowRuntime.context.select("request", null);
     netDetBody.textContent = "";
     netList.querySelector(".mdt-net-row.sel")?.classList.remove("sel");
   }
@@ -11404,6 +12167,10 @@ function closeDevTools(silent) {
         networkDisplayCache.delete(entry);
         _netDirty.add(entry);
       }
+      if (!entry.graphql || graphqlInputs.get(entry) !== entry.reqBody) {
+        graphqlInputs.set(entry, entry.reqBody);
+        entry.graphql = observedGraphQLOperations(entry.reqBody, entry.url);
+      }
       if (entry.historical || closed) continue;
       if (!entry.pending && !entry._logged) {
         const display = networkDisplay(entry);
@@ -11432,7 +12199,7 @@ function closeDevTools(silent) {
   let _nt = null;
   function schedNet() {
     if (_nt) return;
-    _nt = requestAnimationFrame(function () { _nt = null; if (visible && ST.activeTab === "network") flushNet(); });
+    _nt = requestAnimationFrame(function () { _nt = null; if (visible && panelShown("network")) flushNet(); });
   }
   function netPasses(n) {
     const tf = ST.netTypeFilter;
@@ -11447,11 +12214,12 @@ function closeDevTools(silent) {
       if (!tok) return true;
       let neg = false; if (tok[0] === "-" && tok.length > 1) { neg = true; tok = tok.slice(1); }
       let ok;
-      const m = /^(status-code|status|method|domain|mime-type|larger-than|source):(.+)$/.exec(tok);
+      const m = /^(status-code|status|method|domain|mime-type|larger-than|source|graphql):(.+)$/.exec(tok);
       if (m) {
         const v = m[2];
         if (m[1] === "status" || m[1] === "status-code") ok = /^[1-5]xx$/.test(v) ? String(n.status ?? "").startsWith(v[0]) : String(n.status ?? (n.error ? "error" : n.pending ? "pending" : "unavailable")) === v;
         else if (m[1] === "source") ok = [n.source, n.timingSource].filter(Boolean).join(" ").toLowerCase().includes(v);
+        else if (m[1] === "graphql") ok = Boolean(n.graphql?.some(op => v === "true" || [op.type, op.name].some(label => label.toLowerCase().includes(v))));
         else if (m[1] === "method") ok = n.method.toLowerCase() === v;
         else if (m[1] === "domain") { try { ok = new URL(n.url).hostname.indexOf(v.replace(/^\*\.?/, "")) >= 0; } catch (x) { ok = false; } }
         else if (m[1] === "mime-type") ok = (n.mime || "").toLowerCase().includes(v);
@@ -11535,6 +12303,7 @@ function closeDevTools(silent) {
     const timeEl = el("span", "nc-time"); timeEl.textContent = n.dur != null ? n.dur + " ms" : n.pending ? "…" : "—"; row.appendChild(timeEl);
     row.addEventListener("click", function () {
       ST.netSel = entry;
+      glowRuntime.context.select("request", entry.id);
       netList.querySelectorAll(".mdt-net-row.sel").forEach(function (r) { r.classList.remove("sel"); });
       row.classList.add("sel");
       netDetail.classList.add("on");
@@ -11623,6 +12392,12 @@ function closeDevTools(silent) {
     const cl = el("button", "mdt-chip mdt-net-close"); cl.textContent = "✕"; cl.title = "Close details";
     cl.addEventListener("click", closeNetDetail);
     bar.appendChild(cl);
+    if (["script", "css", "doc"].includes(entry.type) && /^https?:/.test(entry.url)) {
+      const source = el("button", "mdt-chip");
+      source.textContent = "View in Sources";
+      source.addEventListener("click", () => openSourceAt(entry.url, 1));
+      bar.insertBefore(source, cl);
+    }
     netDetBody.appendChild(bar);
 
     if ((tab === "payload" || tab === "response" || tab === "preview") && ["ws", "sse"].includes(n.type)) {
@@ -11658,6 +12433,11 @@ function closeDevTools(silent) {
       dsec("Response Headers", n.resHeaders?.length); n.resHeaders ? hdrs(n.resHeaders) : note("Response headers unavailable to this page.");
       dsec("Request Headers", n.reqHeaders?.length); n.reqHeaders ? hdrs(n.reqHeaders) : note("Request headers unavailable. Safari does not expose wire headers.");
     } else if (tab === "payload") {
+      if (n.graphql?.length) {
+        dsec("GraphQL operations (inferred from payload)", n.graphql.length);
+        for (const operation of n.graphql) drow(operation.type || "Operation", (operation.name || "Name unavailable") +
+          (operation.persisted ? " · persisted query" : ""));
+      }
       let any = false;
       try {
         const u = new URL(n.url);
@@ -11813,6 +12593,76 @@ function closeDevTools(silent) {
       return { body: body + decoder.decode(), mime: response.headers.get("content-type"),
         note: "Loaded again. This is a new read, not the original response." + (truncated ? " Showing up to 128 KiB." : "") };
     } catch (error) { return { body: null, note: "Could not load the resource: " + error.message }; }
+  }
+
+  let importedHar = null;
+  function openHarComparison() {
+    activeDismiss?.();
+    const menu = el("div", "glow-har-compare");
+    menu.setAttribute("role", "dialog");
+    menu.setAttribute("aria-label", "Compare network sessions");
+    const label = el("label");
+    const file = el("input");
+    file.type = "file";
+    file.accept = ".har,application/json";
+    label.append("Choose a local HAR file", file);
+    const close = actionRefresh("Close", () => dismiss());
+    const summary = el("div");
+    menu.append(label, close, summary);
+    const bounds = compareHarButton.getBoundingClientRect();
+    placeContextMenu(menu, bounds.right - 475, bounds.bottom);
+    const dismiss = onOutsideClick(menu, () => menu.remove(), compareHarButton);
+    function compare() {
+      summary.replaceChildren();
+      if (!importedHar) { summary.textContent = "Choose the baseline to compare with the retained live requests."; return; }
+      const current = summarizeHar({ log: { entries: ST.net.filter(item => !item.historical).map(item => ({
+        request: { method: item.method, url: item.url }, response: { status: item.status }, time: item.dur,
+      })) } }, location.origin);
+      const describe = ({ rows, omitted }) => {
+        const comparable = rows.filter(row => row.duration != null);
+        return rows.length + " requests · " + rows.filter(row => row.status >= 400).length +
+          " HTTP errors · " + comparable.length + " measured" + (omitted ? " · " + omitted + " omitted" : "");
+      };
+      summary.append(sp("mdt-dsec", "Imported baseline"), sp("", describe(importedHar)),
+        sp("mdt-dsec", "Live capture"), sp("", describe(current)));
+      const counts = rows => {
+        const result = new Map();
+        for (const item of rows) {
+          if (!item.route) continue;
+          const key = (item.method || "—") + " " + item.route;
+          const group = result.get(key) || { count: 0, measured: 0, total: 0 };
+          group.count++;
+          if (item.duration != null) { group.measured++; group.total += item.duration; }
+          result.set(key, group);
+        }
+        return result;
+      };
+      const baseline = counts(importedHar.rows), live = counts(current.rows);
+      summary.append(sp("mdt-dsec", "Requests by method and path"));
+      const keys = [...new Set([...live.keys(), ...baseline.keys()])].sort();
+      for (const key of keys.slice(0, 100)) {
+        const before = baseline.get(key), after = live.get(key);
+        const format = data => !data ? "0" : data.count + (data.measured ? " · " + (data.total / data.measured).toFixed(0) + " ms avg" : " · timing unavailable");
+        const row = el("div", "mdt-net-note");
+        row.textContent = key + "  |  " + format(before) + " → " + format(after);
+        summary.append(row);
+      }
+      if (keys.length > 100) summary.append(sp("mdt-net-note", "Showing 100 of " + keys.length + " paths."));
+    }
+    file.addEventListener("change", async () => {
+      const selected = file.files[0];
+      if (!selected) return;
+      try {
+        if (selected.size > 5 * 1024 * 1024) throw new Error("Choose a HAR file up to 5 MiB.");
+        const parsed = summarizeHar(JSON.parse(await selected.text()), location.origin);
+        if (!menu.isConnected || selected !== file.files[0]) return;
+        importedHar = parsed;
+        compare();
+      } catch (error) { if (menu.isConnected) summary.textContent = error.message; }
+    });
+    menu.insertBefore(actionRefresh("Refresh comparison", compare), summary);
+    menu.insertBefore(actionRefresh("Clear baseline", () => { importedHar = null; file.value = ""; compare(); }), summary);
+    compare();
   }
 
   function exportHAR() {
@@ -12077,6 +12927,7 @@ function closeDevTools(silent) {
   if (!node) return;
   domTree.querySelectorAll(".mdt-drow2.sel").forEach(function(r){ r.classList.remove("sel"); });
   ST.domSel = node;
+  glowRuntime.context.select("element", node);
   updateSel();
   var row = domNodeMap.get(node);
   if (row) row.classList.add("sel");
@@ -12094,6 +12945,8 @@ function closeDevTools(silent) {
     showComputedPanel(node);
   } else if (activeStyleTab === "listeners") {
     showListenersPanel(node);
+  } else if (activeStyleTab === "diagnostics") {
+    renderDomDiagnostics(node);
   } else if (activeStyleTab === "layout") {
     showLayoutPanel(node);
   } else {
@@ -12232,8 +13085,8 @@ function closeDevTools(silent) {
     if (ownerNode && ownerNode.id === "mobidevtools-inspector-stylesheet") return "inspector-stylesheet";
     return "<style>";
   }
-  function collectMatched(node) {
-    const out = [], blocked = [];
+  function collectMatched(node, simulateHover = false) {
+    const out = [], blocked = [], simulated = [];
     const imports = new Set();
     let order = 0;
     function walk(rules, href, owner, inMedia, context = "") {
@@ -12259,6 +13112,14 @@ function closeDevTools(silent) {
           if (!selText) continue;
           let best = -1;
           splitTopLevel(selText, ",").forEach(function (p) { p = p.trim(); try { if (node.matches(p)) best = Math.max(best, specificity(p)); } catch (e) {} });
+          if (simulateHover && best < 0) {
+            // Only a terminal simple :hover can be previewed without changing page state.
+            const possible = splitTopLevel(selText, ",").filter(selector => {
+              const simple = /^([#.*\w-]*):hover$/.exec(selector.trim());
+              try { return simple && node.matches(simple[1] || "*"); } catch { return false; }
+            });
+            if (possible.length && simulated.length < 40) simulated.push({ selector: possible.join(", "), rule: r });
+          }
           if (best >= 0) out.push({ rule: r, selector: selText, spec: best, order: order, href: href, owner: owner, media: inMedia || "", context });
           continue;
         }
@@ -12284,7 +13145,7 @@ function closeDevTools(silent) {
       walk(rules, sh.href || "", sh.ownerNode, "");
     });
     out.sort(function (a, b) { return b.spec - a.spec || b.order - a.order; });
-    return { rules: out, blocked, uncertain: blocked.length > 0 || out.some(match => match.context) };
+    return { rules: out, blocked, simulated, uncertain: blocked.length > 0 || out.some(match => match.context) };
   }
   /* Which declaration wins for each property (to strike-through the losers) */
   function computeWinners(blocks) {
@@ -12326,7 +13187,8 @@ function closeDevTools(silent) {
     stylesBody.textContent = "";
     if (!node || !node.tagName) return;
     const f = (filter || "").toLowerCase().trim();
-    const matched = collectMatched(node);
+    const previewHover = sfHov.classList.contains("on");
+    const matched = collectMatched(node, previewHover);
     const blocks = [{ inline: true, decls: styleDeclarations(node.style) }];
     matched.rules.forEach(function (m) { blocks.push({ inline: false, m: m, decls: styleDeclarations(m.rule.style) }); });
     const winners = computeWinners(blocks);
@@ -12381,6 +13243,14 @@ function closeDevTools(silent) {
       const n = el("div", "mdt-style-note");
       n.textContent = matched.blocked.length + " stylesheet(s) could not be read (cross-origin without CORS): " + matched.blocked.slice(0, 3).map(function (h) { return sheetLabel(h); }).join(", ");
       stylesBody.appendChild(n);
+    }
+    if (previewHover) {
+      stylesBody.append(sp("mdt-net-note", "Hover preview shows simple matching rules. Browser hover state and computed values remain live."));
+      for (const { selector, rule } of matched.simulated) {
+        const declarations = parseDecls(rule.style).filter(visibleDecl);
+        if (!f || declarations.length) stylesBody.append(buildStyleBlock(selector, null, declarations, rule, { copyable: true }));
+      }
+      if (!matched.simulated.length) stylesBody.append(sp("mdt-net-note", "No additional simple :hover rules matched."));
     }
     /* id / class / tag editor */
     stylesBody.appendChild(makeInfoBlock(node));
@@ -13526,7 +14396,9 @@ function buildSideValue(val, posCss) {
     }
 
     wrap.appendChild(makeEditRow("id", function(){return node.id;}, function(v){node.id=v;}));
-    wrap.appendChild(makeEditRow("class", function(){return node.className;}, function(v){node.className=v;updateBreadcrumb(node);}));
+    const classes = makeEditRow("class", () => node.getAttribute("class"), value => node.setAttribute("class", value));
+    classes.dataset.glowClassEditor = "";
+    wrap.append(classes);
     wrap.appendChild(makeEditRow("tag", function(){return node.tagName?node.tagName.toLowerCase():"";}, null, true));
     wrap.appendChild(makeEditRow("children", function(){return String(node.childElementCount||0);}, null, true));
     wrap.appendChild(sp("mdt-style-closebrace","}"));
@@ -14824,7 +15696,7 @@ function renderWorkspaceTree(ws, container) {
     ST.srcActiveTab = ST.srcOpenTabs.find(t => t.url === f.url) || f;
     if (ST.srcActiveTab === f && !ST.srcOpenTabs.includes(f)) ST.srcOpenTabs.push(f);
     renderFileTabs();
-    if (IS_MOBILE && !f.isSnippet) setSourceNavigatorOpen(false);
+    if (IS_MOBILE && !f.isSnippet && !(workspace.enabled && pSources.classList.contains("glow-wide-panel"))) setSourceNavigatorOpen(false);
     loadSrcFile(ST.srcActiveTab, false);
   }
 
@@ -14899,8 +15771,12 @@ function renderWorkspaceTree(ws, container) {
       renderSrcCode(text, f.type, f.url);
       updateStatusBar(f, text);
     }
-    if (!force && Object.hasOwn(ST.srcCache, f.url)) {
+    if ((!force || f.isMapped) && Object.hasOwn(ST.srcCache, f.url)) {
       display(cacheSource(f.url, ST.srcCache[f.url]));
+      return;
+    }
+    if (f.isMapped) {
+      srcCode.replaceChildren(sp("mdt-net-note", "This mapped source was evicted. Open the original again from its generated file."));
       return;
     }
     const request = new AbortController();
@@ -15031,7 +15907,7 @@ function renderWorkspaceTree(ws, container) {
   }
   let _paintQ = false;
   new ResizeObserver(() => {
-    if (_srcView && visible && ST.activeTab === "sources") paintSrc();
+    if (_srcView && visible && panelShown("sources")) paintSrc();
   }).observe(srcEditorEl);
   srcEditorEl.addEventListener("scroll", function () {
     if (_paintQ) return; _paintQ = true;
@@ -15049,7 +15925,8 @@ function renderWorkspaceTree(ws, container) {
   }
   /* Open a file (by URL) at a given line — used by console links, listeners, styles */
   function openSourceAt(url, line, needle) {
-    switchTab("sources");
+    if (!panelShown("sources")) switchTab("sources");
+    glowRuntime.context.select("source", url);
     if (!ST.srcFiles.length) collectSources();
     let f = ST.srcFiles.find(function (x) { return x.url === url; });
     if (!f && url && url.split("#")[0] === location.href.split("#")[0]) f = ST.srcFiles.find(function (x) { return x.isDoc; });
@@ -15070,6 +15947,68 @@ function renderWorkspaceTree(ws, container) {
     }
     openSrcTab(f);
   }
+  let mapLookup;
+  async function showOriginalSource(url, line, column = 1) {
+    mapLookup?.abort();
+    const controller = new AbortController();
+    mapLookup = controller;
+    const limit = 1024 * 1024;
+    const timeout = setTimeout(() => controller.abort(), 6000);
+    try {
+      const generated = new URL(url);
+      if (generated.origin !== location.origin) throw new Error("Only same-origin source maps are read.");
+      async function textOf(target) {
+        if (target.origin !== location.origin) throw new Error("Cross-origin source map reads are unavailable.");
+        const response = await modules.network.fetch(target.href, { credentials: "same-origin", signal: controller.signal, redirect: "error" });
+        if (!response.ok || !response.body) throw new Error("The browser did not expose the source map file.");
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let text = "", length = 0;
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) return text + decoder.decode();
+            length += value.length;
+            if (length > limit) throw new Error("The source map file exceeds 1 MiB.");
+            text += decoder.decode(value, { stream: true });
+          }
+        } finally { void reader.cancel().catch(() => {}); }
+      }
+      const source = ST.srcCache[url] ?? await textOf(generated);
+      const directives = source.matchAll(/^[ \t]*(?:\/\/[#@]|\/\*[#@])\s*sourceMappingURL\s*=\s*([^\s*]+)/gm);
+      let reference;
+      for (const match of directives) reference = match[1];
+      if (!reference) throw new Error("No sourceMappingURL directive was found.");
+      const inline = /^data:application\/json(?:;charset=[^;,]+)?(;base64)?,(.*)$/i.exec(reference);
+      const mapURL = inline ? generated : new URL(reference, generated);
+      const content = inline ? (inline[1] ? new TextDecoder().decode(Uint8Array.from(atob(inline[2]), c => c.charCodeAt(0))) :
+        decodeURIComponent(inline[2])) : await textOf(mapURL);
+      if (content.length > limit) throw new Error("The source map exceeds 1 MiB.");
+      const map = JSON.parse(content);
+      const original = sourceMapLocation(map, line, Math.max(0, column - 1));
+      if (!original) throw new Error("This generated position has no supported original mapping.");
+      if (controller.signal.aborted || !visible) return;
+      if (typeof original.content === "string") {
+        const virtual = "sourcemap://" + encodeURIComponent(mapURL.href) + "/" + encodeURIComponent(original.file);
+        const file = { url: virtual, type: /\.css$/i.test(original.file) ? "css" : "js", name: original.file, isMapped: true };
+        cacheSource(virtual, original.content);
+        if (!panelShown("sources")) switchTab("sources");
+        ST.srcPendingLine = { url: virtual, line: original.line };
+        openSrcTab(file);
+      } else {
+        const root = typeof map.sourceRoot === "string" && map.sourceRoot ? new URL(map.sourceRoot.replace(/\/?$/, "/"), mapURL) : mapURL;
+        const originalURL = new URL(original.file, root);
+        if (originalURL.origin !== location.origin) throw new Error("Original source content is unavailable to this page.");
+        openSourceAt(originalURL.href, original.line);
+      }
+    } catch (error) {
+      if (mapLookup === controller && visible) toast(controller.signal.aborted ? "Source map lookup stopped." : error.message);
+    } finally {
+      clearTimeout(timeout);
+      if (mapLookup === controller) mapLookup = null;
+    }
+  }
+
   /* Find in file */
   function findInSource(q, backwards) {
     if (!q) return null;
@@ -15194,6 +16133,7 @@ function renderWorkspaceTree(ws, container) {
     hdr.style.cssText = "padding:5px 14px 5px;color:var(--dim);font-size:10px;font-family:var(--mono);border-bottom:1px solid var(--bdr);margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
     hdr.textContent = "Line " + lineNum + " — " + (url.split("/").pop() || url);
     menu.appendChild(hdr);
+    if (/^https?:/.test(url)) menu.append(mkItem("↪", "Show original source from map", "", () => void showOriginalSource(url, lineNum)));
 
     /* ── Breakpoint section ── */
     var hasBp = ST.srcBreakpoints.has(url) && ST.srcBreakpoints.get(url).has(lineNum);
@@ -15342,6 +16282,59 @@ function renderWorkspaceTree(ws, container) {
       const to = timing[end];
       return to > 0 && Number.isFinite(from) && to >= from && (from > 0 || start === "startTime") ? to - from : null;
     }
+    const timeline = card("Observed performance timeline");
+    timeline.classList.add("glow-observed-timeline");
+    const timelineKind = el("select");
+    timelineKind.setAttribute("aria-label", "Timeline track");
+    for (const [key, name] of [["all", "All observed tracks"], ["resource", "Resources"], ["longtask", "Long tasks"],
+      ["layout-shift", "Layout shifts"], ["paint", "Paint and navigation"], ["event", "Interaction timing"]]) {
+      timelineKind.append(new Option(name, key));
+    }
+    const timelineNote = sp("mdt-net-note");
+    const timelineList = el("div", "glow-timeline-list");
+    timeline.append(timelineKind, timelineNote, timelineList);
+    let latestTimeline = "";
+    const timing = (type, name, start, duration = 0) => ({ type, name, start, duration });
+    function renderTimeline(data) {
+      const observed = modules.vitals.timeline();
+      const kind = timelineKind.value;
+      const revision = [kind, observed.revision, networkRevision, data.domContentLoaded, data.load].join("/");
+      if (revision === latestTimeline) return;
+      latestTimeline = revision;
+      const resources = ST.net.filter(item => !item.historical && Number.isFinite(item.t0) && item.dur != null).slice(-60);
+      const retainedTimeline = [
+        ...observed.entries,
+        ...resources.map(item => timing("resource", new URL(networkDisplay(item).url).pathname.split("/").pop() || item.type,
+          item.t0 - performance.timeOrigin, item.dur)),
+        ...(data.domContentLoaded == null ? [] : [timing("paint", "DOMContentLoaded", data.domContentLoaded)]),
+        ...(data.load == null ? [] : [timing("paint", "Window load", data.load)]),
+      ].filter(item => item.start >= 0 && (kind === "all" || item.type === kind || kind === "paint" && item.type === "largest-contentful-paint"))
+        .sort((a, b) => a.start - b.start).slice(-60);
+      const capabilities = glowRuntime.configure();
+      const unavailable = ["longtask", "layout-shift", "event"].includes(kind) && !capabilities.performanceEntries.includes(kind);
+      timelineNote.textContent = unavailable ? "This browser does not expose this Performance Timeline track." :
+        retainedTimeline.length ? "Page-observed entries · latest " + retainedTimeline.length + " · durations do not represent CPU stacks." :
+          "No entries observed on this track.";
+      const start = retainedTimeline[0]?.start || 0;
+      const end = retainedTimeline.reduce((max, item) => Math.max(max, item.start + item.duration), start + 1);
+      timelineList.replaceChildren(...retainedTimeline.map(item => {
+        const entry = el("div", "glow-timeline-row");
+        const label = sp("", item.name);
+        label.title = item.type + " · " + item.name + " · " + ms(item.start) + " start · " + ms(item.duration);
+        const track = sp("glow-timeline-track");
+        const bar = el("i");
+        bar.style.marginLeft = ((item.start - start) * 100 / (end - start)) + "%";
+        bar.style.width = Math.max(.5, item.duration * 100 / (end - start)) + "%";
+        track.append(bar);
+        entry.append(label, track);
+        if (item.node instanceof Element) entry.append(actionRefresh("Reveal element", () => {
+          switchTab("elements"); renderDom(document.documentElement, item.node); selectDomNode(item.node);
+        }));
+        return entry;
+      }));
+    }
+    timelineKind.addEventListener("change", () => renderTimeline(modules.vitals.read()));
+
     const frames = card("Frame Rate");
     const fps = sp("mdt-fps-big", "— FPS");
     const frameTime = sp("mdt-pmk", " ");
@@ -15369,6 +16362,7 @@ function renderWorkspaceTree(ws, container) {
     const resources = card("Resources");
     const resourceRows = el("div");
     resources.append(resourceRows);
+    perfScroll.append(timeline);
     let previousRevision = -1;
     function resourceSummary() {
       if (previousRevision === networkRevision) return;
@@ -15400,6 +16394,7 @@ function renderWorkspaceTree(ws, container) {
       const t = performance.getEntriesByType("navigation")[0];
       if (t) for (const item of measurements) item.value.textContent = ms(delta(t, item.start, item.end));
       const data = modules.vitals.read();
+      renderTimeline(data);
       for (const { key, low, high, value } of metrics) {
         const number = data[key];
         value.textContent = key === "cls" && number != null ? number.toFixed(3) : ms(number);
@@ -15412,7 +16407,7 @@ function renderWorkspaceTree(ws, container) {
     if (!visible || document.hidden) return;
     let previous = 0, sampleAt = 0, measurementsAt = 0, count = 0, total = 0;
     function tick(at) {
-      if (!visible || ST.activeTab !== "perf" || document.hidden) { _fraf = null; return; }
+      if (!visible || !panelShown("perf") || document.hidden) { _fraf = null; return; }
       if (previous && at - previous < 500) { count++; total += at - previous; }
       previous = at;
       if (at - sampleAt >= 250 && count) {
@@ -15427,7 +16422,7 @@ function renderWorkspaceTree(ws, container) {
     _fraf = requestAnimationFrame(tick);
   }
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && visible && ST.activeTab === "perf") renderPerf();
+    if (!document.hidden && visible && panelShown("perf")) renderPerf();
   });
 
   /* ═══════════════════════════════════════════════════════════
@@ -15447,6 +16442,7 @@ function renderWorkspaceTree(ws, container) {
       { id:"cookies",   label:"Cookies",           icon:"🍪", expandable:true },
       { id:"cache",     label:"Cache storage",    icon:"📦", expandable:true },
       { id:"shared",    label:"Shared storage",   icon:"🔗" },
+      { id:"quota",     label:"Storage quota",    icon:"▤" },
     ]},
     { section:"Background Services", items:[
       { id:"bgfetch",   label:"Background Fetch", icon:"📥" },
@@ -15517,6 +16513,7 @@ function renderWorkspaceTree(ws, container) {
         case "indexeddb": void loadIndexedDB(revision); break;
         case "cache": void loadCacheStorage(revision); break;
         case "manifest": void loadManifest(revision); break;
+        case "quota": void loadStorageQuota(revision); break;
         case "sw": void loadServiceWorkers(revision); break;
         case "bgfetch": case "bgsync": void loadBackgroundServices(id, revision); break;
         case "shared":
@@ -15524,6 +16521,28 @@ function renderWorkspaceTree(ws, container) {
           break;
       }
     } catch (error) { showEmptyState("Storage unavailable|" + error.message, "⚠"); }
+  }
+  async function loadStorageQuota(revision) {
+    if (!glowRuntime.configure().storageEstimate) {
+      showEmptyState("Storage quota|The browser does not expose Navigator Storage estimates here.", "▤");
+      return;
+    }
+    try {
+      const estimate = await navigator.storage.estimate();
+      let persisted;
+      try { persisted = await navigator.storage.persisted?.(); } catch { /* Optional indicator. */ }
+      if (appRevision !== revision) return;
+      const facts = [
+        ["Origin", location.origin], ["Estimated usage", fmtBytes(estimate.usage)],
+        ["Estimated quota", fmtBytes(estimate.quota)], ["Persistent storage", typeof persisted === "boolean" ? (persisted ? "Granted" : "Not granted") : "Unavailable"],
+      ];
+      for (const [name, bytes] of Object.entries(estimate.usageDetails || {})) facts.push([name, fmtBytes(bytes)]);
+      for (const [name, value] of facts) {
+        const row = el("div", "mdt-drow");
+        row.append(sp("mdt-dk", name), sp("mdt-dv", value));
+        appTableWrap.append(row);
+      }
+    } catch (error) { appProblem(revision, "Storage quota unavailable", error); }
   }
   function appProblem(revision, label, error) {
     if (revision === appRevision) showEmptyState(label + "|" + error.message, "⚠");
@@ -16351,7 +17370,7 @@ function renderWorkspaceTree(ws, container) {
         });
         container.appendChild(api.ui.empty("Page plugin “" + title + "” from " + location.hostname));
         pagePlugins[pid] = { box: box };
-        const resize = new ResizeObserver(function () { if (ST.activeTab === pid && visible) placePageLayer(container, true); });
+        const resize = new ResizeObserver(function () { if (panelShown(pid)) placePageLayer(container, true); });
         resize.observe(container);
         return {
           onShow: function () {
@@ -16414,9 +17433,9 @@ function renderWorkspaceTree(ws, container) {
       case "navigate":
         setTimeout(runDetectors, 800);
         pluginsEmit("navigate", msg.url);
-        if (ST.activeTab === "elements") renderDom(document.documentElement, ST.domSel?.isConnected ? ST.domSel : null);
-        if (ST.activeTab === "sources") collectSources();
-        if (ST.activeTab === "ua") renderUA();
+        if (panelShown("elements")) renderDom(document.documentElement, ST.domSel?.isConnected ? ST.domSel : null);
+        if (panelShown("sources")) collectSources();
+        if (panelShown("ua")) renderUA();
         return;
       case "netBatch":
         onNetBatch(msg.entries || [], msg.removed || []);
@@ -16513,7 +17532,9 @@ function renderWorkspaceTree(ws, container) {
     function bootDone(res) {
       const stored = res[0] || {}, hello = res[1];
       applyLoadedSettings(stored[SETTINGS_KEY]);
-      if (Array.isArray(stored.mdtHistory)) ST.history = stored.mdtHistory.slice(-300);
+      const diskHistory = SET.keepHistory && SET.historyAcrossReload ? readSession(historySessionKey, []) : [];
+      const history = stored.mdtHistory || diskHistory;
+      if (Array.isArray(history)) ST.history = history.filter(value => typeof value === "string").slice(-300);
       ST.snippets = loadSavedSnippets();
       if (Array.isArray(SET.watches)) { ST.watches = SET.watches.map(function (x) { return { expr: x }; }); renderWatches(); }
       let restored = 0;
@@ -16543,7 +17564,11 @@ function renderWorkspaceTree(ws, container) {
         const intent = pendingMenuAction;
         pendingMenuAction = null;
         applyMenuIntent(intent);
-      } else switchTab(tabEls[last] && tabEls[last].dataset.detecting === "1" ? "console" : last);
+      } else {
+        const preferred = tabEls[last] && tabEls[last].dataset.detecting === "1" ? "console" : last;
+        portraitTab = preferred;
+        switchTab(workspace.main && visibleTabIds().includes(workspace.main) ? workspace.main : preferred, true);
+      }
     }
   }
   boot();

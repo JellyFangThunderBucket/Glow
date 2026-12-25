@@ -84,19 +84,52 @@ const settings = {
   async remove(key) { memory.delete(key); },
 };
 
-const handlers = new Set();
-function notify(message) {
-  for (const handler of handlers) handler(message);
+// In-process transport. Page objects stay local and never cross a message bridge.
+function createLocalTransport(request) {
+  const handlers = new Set();
+  const report = console.warn.bind(console);
+  return Object.freeze({
+    request,
+    subscribe(handler) {
+      handlers.add(handler);
+      return () => handlers.delete(handler);
+    },
+    publish(message) {
+      for (const handler of handlers) {
+        try { handler(message); }
+        catch (error) { report("Glow event handling failed", error); }
+      }
+    },
+  });
 }
+
+const transport = createLocalTransport(handleRuntimeRequest);
+const notify = transport.publish;
+const inspection = new Map();
+const inspectionContext = Object.freeze({
+  read(kind) { return inspection.get(kind) ?? null; },
+  select(kind, value) {
+    if (this.read(kind) === value) return;
+    if (value == null) inspection.delete(kind);
+    else inspection.set(kind, value);
+    notify({ action: "inspectionChanged", kind, value });
+  },
+});
 
 let preservedLogs = [];
 let preserveLog = false;
 let preserveNet = false;
 let maskCredentials = false;
+let capabilities;
 const glowRuntime = {
   settings,
-  listen(handler) { handlers.add(handler); },
-  async send(message) {
+  listen: transport.subscribe,
+  send: transport.request,
+  context: inspectionContext,
+  configure() { return capabilities ||= Object.freeze({ ...inspectionCapabilities(), distribution: glowDistribution }); },
+};
+
+async function handleRuntimeRequest(message) {
     const capture = modules.network;
     switch (message.action) {
       case "hello": {
@@ -148,8 +181,7 @@ const glowRuntime = {
       case "getBody": return capture?.body(message.id);
       case "aiStatus": return { supported: false };
     }
-  },
-};
+}
 
 function redactLog(item) {
   return { ...item, text: maskText(item.text), srcUrl: maskURL(item.srcUrl) };

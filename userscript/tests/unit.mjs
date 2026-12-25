@@ -161,3 +161,37 @@ test("network capture preserves fetch streams and rejections, correlates timing 
   }
   assert.equal(page.fetch, native);
 });
+
+test("workspace keeps valid unique panes and clamps restored layouts", async () => {
+  const source = await read("../src/workspace.js");
+  const api = vm.runInNewContext(source + "\n({ normalizeWorkspace, workspaceLandscape })");
+  const layout = api.normalizeWorkspace({ main: "elements", side: "elements", bottom: "console",
+    dock: "invalid", columns: 4, rows: -1, height: Infinity, sideCollapsed: "yes" });
+  assert.deepEqual(JSON.parse(JSON.stringify(layout)), { main: "elements", side: "", bottom: "console",
+    sideCollapsed: false, bottomCollapsed: false, dock: "bottom", columns: .75, rows: .25, height: 0 });
+  assert.equal(api.workspaceLandscape(956, 440, 900), true);
+  assert.equal(api.workspaceLandscape(440, 956, 440), false);
+  assert.equal(api.workspaceLandscape(956, 440, 400), false);
+});
+
+test("GraphQL inspection only labels readable operation envelopes", async () => {
+  const source = await read("../src/diagnostics.js");
+  const get = vm.runInNewContext(source + "\nobservedGraphQLOperations", { URL });
+  const raw = data => ({ kind: "raw", data: JSON.stringify(data) });
+  const url = "https://example.test/api";
+  assert.equal(get(raw({ query: "search text" }), url).length, 0);
+  assert.equal(get({ ...raw({ query: "{ message }" }), truncated: true }, url).length, 0);
+  assert.equal(get(raw([{ query: "{ message }" }, { query: "mutation Update { setValue }" }]), url)[1].name, "Update");
+  assert.equal(get(null, url + "?query=" + encodeURIComponent("query Status { status }"))[0].name, "Status");
+});
+
+test("source map lookup handles multiple lines, unmapped segments and invalid maps", async () => {
+  const source = await read("../src/diagnostics.js");
+  const lookup = vm.runInNewContext(source + "\nsourceMapLocation");
+  const map = { version: 3, sources: ["a.ts"], sourcesContent: ["original"], mappings: "AAAA,E;AACA" };
+  assert.equal(lookup(map, 1, 0).file, "a.ts");
+  assert.equal(lookup(map, 1, 2), null);
+  assert.equal(lookup(map, 2, 0).line, 2);
+  assert.equal(lookup(map, 3, 0), null);
+  assert.equal(lookup({ ...map, mappings: "AAAA,=" }, 1, 20), null);
+});
