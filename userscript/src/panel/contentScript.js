@@ -1548,6 +1548,7 @@ domSide.appendChild(listenersBody);
     htmlEditorOverlay?.remove();
     const focused = SHADOW.activeElement;
     if (focused) focused.blur();
+    focusedPlugin()?.active.blur();
     root.classList.remove("open");
     root.inert = true;
     workspace.hide();
@@ -1919,7 +1920,7 @@ function closeDevTools(silent) {
     themePicker.addEventListener("change", function () {
       setGlowTheme(themePicker.value);
       HOST.dataset.glowTheme = glowTheme;
-      if (pageLayer) applyPageLayerTheme();
+      for (const layer of pageLayers.values()) applyPageLayerTheme(layer);
     });
     themeLabel.append(tx("Theme"), themePicker);
     tabMenu.appendChild(themeLabel);
@@ -2975,7 +2976,8 @@ function closeDevTools(silent) {
       const vv = window.visualViewport;
       const height = vv?.height || innerHeight;
       const top = vv?.offsetTop || 0;
-      const active = SHADOW.activeElement;
+      const pluginFocus = focusedPlugin();
+      const active = SHADOW.activeElement || pluginFocus?.active;
       const focused = active?.matches("input, textarea, [contenteditable=true]");
       const unzoomedHeight = height * (vv?.scale || 1);
       if (!focused) unfocusedViewport = { width: innerWidth, height: unzoomedHeight };
@@ -2984,7 +2986,7 @@ function closeDevTools(silent) {
       const sourceEditor = active?.matches(".mdt-snip-ta") ? active : null;
       const compactEditing = IS_MOBILE && Boolean(sourceEditor) && (keyboard || height < 420);
       const previousKeyboard = keyboardPanel;
-      keyboardPanel = keyboard && active ? Object.keys(PANEL_MAP).find(id => PANEL_MAP[id].contains(active)) || "" : "";
+      keyboardPanel = keyboard && active ? pluginFocus?.id || Object.keys(PANEL_MAP).find(id => PANEL_MAP[id].contains(active)) || "" : "";
       const changedOrientation = workspace.orient(workspaceLandscape(innerWidth, innerHeight, vv?.width || innerWidth));
 
       root.style.setProperty("--glow-view-top", top + "px");
@@ -3023,6 +3025,7 @@ function closeDevTools(silent) {
       }
       updateSel();
       if (panelShown("ua")) renderUA();
+      syncPageLayers();
     });
   }
   function keepSourceCaretVisible(editor) {
@@ -8646,30 +8649,52 @@ function renderWorkspaceTree(ws, container) {
      page cannot use a plugin to read the network headers shown here.
   ═══════════════════════════════════════════════════════════ */
   const pagePlugins = {};
-  let pageLayer = null;
-  function applyPageLayerTheme() {
+  const pageLayers = new Map();
+  function applyPageLayerTheme(layer) {
     const colors = glowThemes[glowTheme].colors;
-    pageLayer.style.setProperty("background", colors?.bg ?? "#1e1e1e", "important");
-    pageLayer.style.setProperty("color", colors?.wht ?? "#d4d4d4", "important");
-    pageLayer.style.setProperty("color-scheme", colors?.["glow-scheme"] ?? "normal", "important");
+    layer.style.setProperty("background", colors?.bg ?? "#1e1e1e", "important");
+    layer.style.setProperty("color", colors?.wht ?? "#d4d4d4", "important");
+    layer.style.setProperty("color-scheme", colors?.["glow-scheme"] ?? "normal", "important");
   }
-  function ensurePageLayer() {
-    if (pageLayer && pageLayer.isConnected) return pageLayer;
-    pageLayer = document.createElement("mobidevtools-plugin-layer");
-    pageLayer.setAttribute("style", "all: initial !important; position: fixed !important; z-index: 2147483646 !important; display: none !important; overflow: auto !important; font: 12px system-ui, sans-serif !important; box-sizing: border-box !important;");
-    applyPageLayerTheme();
-    document.documentElement.appendChild(pageLayer);
-    return pageLayer;
+  function createPageLayer(id, box) {
+    const layer = document.createElement("mobidevtools-plugin-layer");
+    layer.dataset.glowPanel = id;
+    layer.setAttribute("style", "all: initial !important; position: fixed !important; z-index: 2147483646 !important; display: none !important; overflow: auto !important; font: 12px system-ui, sans-serif !important; box-sizing: border-box !important;");
+    applyPageLayerTheme(layer);
+    layer.appendChild(box);
+    layer.addEventListener("focusin", syncPanelViewport);
+    layer.addEventListener("focusout", syncPanelViewport);
+    return layer;
   }
-  function placePageLayer(panel, show) {
-    const layer = ensurePageLayer();
-    if (!show) { layer.style.setProperty("display", "none", "important"); return; }
+  function placePageLayer(panel, layer) {
+    if (!layer.isConnected) document.documentElement.appendChild(layer);
     const r = panel.getBoundingClientRect();
-    layer.style.setProperty("left", r.left + "px", "important");
-    layer.style.setProperty("top", r.top + "px", "important");
-    layer.style.setProperty("width", r.width + "px", "important");
-    layer.style.setProperty("height", r.height + "px", "important");
-    layer.style.setProperty("display", "block", "important");
+    for (const [key, value] of [["left", r.left + "px"], ["top", r.top + "px"], ["width", r.width + "px"],
+      ["height", r.height + "px"], ["display", "block"]]) {
+      if (layer.style.getPropertyValue(key) !== value) layer.style.setProperty(key, value, "important");
+    }
+  }
+  function syncPageLayers() {
+    for (const [id, layer] of pageLayers) {
+      if (panelShown(id)) placePageLayer(PANEL_MAP[id], layer);
+    }
+  }
+  function focusedPlugin() {
+    const documentFocus = document.activeElement;
+    if (!pageLayers.size || !documentFocus?.closest("mobidevtools-plugin-layer")) return null;
+    for (const [id, layer] of pageLayers) {
+      if (!layer.contains(documentFocus)) continue;
+      let active = documentFocus;
+      while (active.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+      return { id, active };
+    }
+    return null;
+  }
+  // Position changes from a transform don't generate a ResizeObserver record.
+  for (const type of ["transitionend", "transitioncancel"]) {
+    root.addEventListener(type, event => {
+      if (event.target === root && event.propertyName === "transform") syncPageLayers();
+    });
   }
   function registerPagePlugin(raw) {
     const d = waive(raw);
@@ -8693,22 +8718,21 @@ function renderWorkspaceTree(ws, container) {
           publish(function () { addLog({ type: lvl, args: Array.prototype.map.call(arguments, waive), msgPrefix: "[" + title + "]" }); }, pageApi, { defineAs: lvl });
         });
         container.appendChild(api.ui.empty("Page plugin “" + title + "” from " + location.hostname));
-        pagePlugins[pid] = { box: box };
-        const resize = new ResizeObserver(function () { if (panelShown(pid)) placePageLayer(container, true); });
+        const layer = createPageLayer(pid, box);
+        pageLayers.set(pid, layer);
+        const resize = new ResizeObserver(() => { if (panelShown(pid)) placePageLayer(container, layer); });
         resize.observe(container);
         return {
           onShow: function () {
-            const layer = ensurePageLayer();
-            layer.textContent = ""; layer.appendChild(box);
-            placePageLayer(container, true);
+            placePageLayer(container, layer);
             if (!started) {
               started = true;
               try { render.call(d, box, pageApi); }
               catch (e) { logMsg("error", "[page plugin " + title + "] render() failed: " + e.message); }
             }
           },
-          onHide: function () { placePageLayer(container, false); },
-          dispose: function () { resize.disconnect(); }
+          onHide: function () { layer.style.setProperty("display", "none", "important"); },
+          dispose: function () { resize.disconnect(); pageLayers.delete(pid); layer.remove(); }
         };
       }
     });

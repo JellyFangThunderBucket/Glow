@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 
 const root = new URL("../", import.meta.url);
 const read = path => readFile(new URL(path, root), "utf8");
-export const version = "4.6.0";
+export const version = "4.6.1";
 const source = name => read("userscript/src/" + name);
 const panelModules = [
   "styles", "beautify", "ai", "inspector", "plugin-api",
