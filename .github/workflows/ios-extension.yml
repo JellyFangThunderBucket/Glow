@@ -1,0 +1,57 @@
+name: Build Safari Web Extension
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - iOS/**
+      - extension/**
+      - tools/build.mjs
+      - tools/glow-bundle.mjs
+      - userscript/**
+      - .github/workflows/ios-extension.yml
+  pull_request:
+    paths:
+      - iOS/**
+      - extension/**
+      - tools/build.mjs
+      - tools/glow-bundle.mjs
+      - userscript/**
+      - .github/workflows/ios-extension.yml
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Generate and check both JavaScript distributions
+        run: |
+          node userscript/build.mjs
+          node tools/build.mjs
+          node --check Glow.user.js
+          node --check build/safari/glow.js
+          node userscript/tests/unit.mjs
+      - name: Build App and embedded Safari extension
+        run: |
+          xcodebuild -version
+          xcodebuild -project iOS/Glow.xcodeproj -scheme Glow -configuration Release \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios-simulator \
+            CODE_SIGNING_ALLOWED=NO build
+          app=build/ios-simulator/Build/Products/Release-iphonesimulator/Glow.app
+          plug="$app/PlugIns/GlowExtension.appex"
+          test -f "$plug/manifest.json"
+          cmp build/safari/glow.js "$plug/glow.js"
+          test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$plug/Info.plist")" = com.apple.Safari.web-extension
+          ditto -c -k --keepParent "$app" build/Glow-iOS-Simulator.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Glow-iOS-Simulator
+          path: build/Glow-iOS-Simulator.zip
+          if-no-files-found: error
