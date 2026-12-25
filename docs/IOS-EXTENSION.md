@@ -21,7 +21,7 @@ Native messaging and App Groups currently have no consumer. The extension handle
 4. For a re-signing service such as Signulous, verify that it preserves and separately re-signs the embedded Safari app extension using compatible identifiers and profiles. Support has not been verified with Signulous. Signing only the outer app can leave the extension unavailable.
 5. On iPhone, enable Glow under **Settings → Apps → Safari → Extensions** and grant site access. Verify popup activation and injection timing, safe areas and landscape scrolling, keyboard and splitters, clipboard/download actions, and that the final device IPA still registers the extension in Safari.
 
-The simulator job requires no signing secrets. It builds and archives a simulator app artifact. A device IPA requires a signing identity, development team, profiles, and an applicable export method. Linux can validate the generated web resources and script syntax; it cannot build or sign the Xcode project.
+The simulator job requires no signing secrets. For 4.6.0, macOS CI compiled the app, verified its embedded extension and exact generated JavaScript, and uploaded the [simulator artifact](https://github.com/JellyFangThunderBucket/Glow/actions/runs/51853954363/artifacts/17875466535). A device IPA requires a signing identity, development team, profiles, and an applicable export method. Linux can validate the generated web resources and script syntax; it cannot build or sign the Xcode project.
 
 ## Browser and protocol matrix
 

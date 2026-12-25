@@ -261,9 +261,12 @@ try {
     assert.equal(await page.evaluate(() => glowPanel.querySelector('.mdt-tab[data-tab="network"]').classList.contains("mdt-tab-hidden")), true);
     await u.clickText("Restore defaults", "#mdt-tabmenu button");
     await u.click("#mdt-tmback");
-    const height = await page.evaluate(() => glowPanel.querySelector("#mdt-root").offsetHeight);
-    await tapControl(page, "#mdt-handle");
-    await tapControl(page, "#mdt-handle");
+    const { height, x, y } = await page.evaluate(() => {
+      const handle = glowPanel.querySelector("#mdt-handle").getBoundingClientRect();
+      return { height: glowPanel.querySelector("#mdt-root").offsetHeight, x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 };
+    });
+    await page.touchscreen.tap(x, y);
+    await page.touchscreen.tap(x, y);
     await page.waitForFunction(height => glowPanel.querySelector("#mdt-root").offsetHeight > height, height);
     await page.setViewportSize({ width: 956, height: 440 });
     await page.waitForFunction(() => {
