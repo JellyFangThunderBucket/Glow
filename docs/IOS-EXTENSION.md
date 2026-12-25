@@ -7,13 +7,18 @@ Glow has a SwiftUI containing app and a genuine embedded `GlowExtension.appex` u
 | Standalone | `node userscript/build.mjs` | `Glow.user.js` |
 | Web Extension resources | `node tools/build.mjs` | `build/safari/` with Manifest V3, page bundle, popup, icons, and attribution |
 | Native simulator | Run the [macOS CI workflow](../.github/workflows/ios-extension.yml), or build the Glow scheme for the simulator after generating resources | Simulator app ZIP containing the verified `.appex` resource layout |
-| Native device IPA | `bash tools/package-ios.sh ExportOptions.plist TEAM_ID` on macOS with compatible Xcode and signing configured | Signed IPA and SHA-256 checksum under `build/` |
+| Unsigned iPhone IPA for a signing service | Run the [device workflow](../.github/workflows/ios-ipa.yml) | `Glow.ipa` and SHA-256. Tagged builds publish to [Releases](https://github.com/JellyFangThunderBucket/Glow/releases). |
+| Signed native device IPA | `bash tools/package-ios.sh ExportOptions.plist TEAM_ID` on macOS with compatible Xcode and signing configured | Signed IPA and SHA-256 checksum under `build/` |
 
 The manifest requests MAIN-world document-start injection on permitted HTTP(S) pages. The popup uses the scripting API to activate the existing instance or re-inject after site approval. The shared page code has no extension API access. The current manifest has no background worker. If a future privileged feature introduces one, validate tab, frame, origin, and action in an isolated controller and plan for MV3 service worker suspension.
 
 Native messaging and App Groups currently have no consumer. The extension handler completes unsupported requests. Using App Groups would require an explicit shared-storage design and matching entitlements and profiles for both targets.
 
-## Signing and physical-device checks
+## Install with a signing service
+
+Download `Glow.ipa` from [GitHub Releases](https://github.com/JellyFangThunderBucket/Glow/releases). GitHub’s macOS runner builds the arm64 device app and embedded Safari extension, so you can download the package without owning a Mac. Upload it to a signing service that supports nested Safari app extensions. The service needs to preserve and sign both `Glow.app` and `GlowExtension.appex` with compatible profiles. Verify that Glow appears under **Settings → Apps → Safari → Extensions** after installation. Signulous compatibility for Glow still needs a device check.
+
+## Local signing and physical-device checks
 
 1. Use Xcode with an SDK and device support compatible with the target iPhone. Generate resources and build the shared Glow scheme.
 2. Select the same Apple team for both targets. If changing bundle identifiers, keep the extension’s under the containing app’s ID. Provision both products. For registered-device distribution, use profiles covering the destination device.

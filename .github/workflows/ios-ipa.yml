@@ -1,0 +1,53 @@
+name: Glow unsigned iPhone IPA
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  device:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check release version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(node --input-type=module -e 'import { version } from "./tools/glow-bundle.mjs"; console.log(version)')
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: Build and verify the arm64 device IPA
+        run: tools/package-ios-unsigned.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Glow-unsigned-iOS
+          path: |
+            build/Glow.ipa
+            build/Glow.ipa.sha256
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: device
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Glow-unsigned-iOS
+      - name: Verify checksum and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha256sum -c Glow.ipa.sha256
+          gh release create "$GITHUB_REF_NAME" Glow.ipa Glow.ipa.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Glow $GITHUB_REF_NAME" \
+            --notes "Unsigned arm64 iPhone package. Sign both Glow.app and its embedded Safari extension before installing. Physical-device verification is pending. The standalone userscripts are available in the repository."
