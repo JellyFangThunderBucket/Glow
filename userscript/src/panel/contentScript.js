@@ -1705,7 +1705,11 @@ function closeDevTools(silent) {
   const workspace = createWorkspace({
     root, grid: panelsEl, tools: tbActions, panels: PANEL_MAP,
     available: visibleTabIds, title: id => tabEls[id]?.dataset.label || id,
-    onLayout: id => id && id !== ST.activeTab ? switchTab(id) : syncWorkspacePanels(),
+    onLayout(id) {
+      if (id && id !== ST.activeTab) switchTab(id);
+      else syncWorkspacePanels();
+      syncPanelViewport();
+    },
     placeMenu: placeContextMenu, outside: onOutsideClick,
   });
   const shownPanels = new Set();
@@ -1750,7 +1754,6 @@ function closeDevTools(silent) {
       if (pluginState[id]) showPlugin(id);
       readyPanels.add(id);
     }
-    if (!keyboardPanel) applyBodyPadding();
   }
 
   function switchTab(id, fromRotation = false) {
@@ -3014,7 +3017,10 @@ function closeDevTools(silent) {
         lastSourceEditorHeight = editorHeight;
       }
       lastSourceEditor = sourceEditor;
-      if (!keyboard && !compactEditing && (!workspace.enabled || root.dataset.glowDock === "bottom" || SET.panelMaximized) && root.offsetHeight !== desiredSpacerHeight) applyBodyPadding();
+      if (!keyboard && !compactEditing) {
+        const spacer = workspace.enabled && root.dataset.glowDock !== "bottom" && !SET.panelMaximized ? 0 : root.offsetHeight;
+        if (spacer !== desiredSpacerHeight) applyBodyPadding(spacer);
+      }
       updateSel();
       if (panelShown("ua")) renderUA();
     });

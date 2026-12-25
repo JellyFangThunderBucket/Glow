@@ -28,7 +28,7 @@ GLOW_ENGINE=webkit node userscript/tests/browser.mjs
 
 Playwright and the test browsers are only for development. The published script has no runtime dependencies. `GLOW_SCRIPT` can point to a different artifact, `CHROMIUM` to an existing Chromium executable, and `PLAYWRIGHT_MODULE` to an existing Playwright module. Set up any operating-system libraries required by Playwright for your test machine.
 
-The unpacked-extension smoke check requires a Chromium binary that supports loading unpacked extensions from the command line. Use `GLOW_TEST_FILTER` to run a scenario by name and `node userscript/tests/workspace-benchmark.mjs` to measure open time, 20 viewport rotations, 200 fixture requests, and post-GC heap. `GLOW_BENCH_SCRIPT` selects a baseline bundle.
+The unpacked-extension smoke check requires a Chromium binary with browser-level Extensions.loadUnpacked support and permission to install unpacked extensions. Use `GLOW_TEST_FILTER` to run a scenario by name and `node userscript/tests/workspace-benchmark.mjs` to measure open time, 20 viewport rotations, 200 fixture requests, and post-GC heap. `GLOW_BENCH_SCRIPT` selects a baseline bundle.
 
 The browser fixtures exercise all 13 panels and run without a separate development server. Chromium additionally drives touch holds and panel drags through its DevTools Protocol. See the [hold-menu checks](../docs/Glow-4.5.9-Release-Notes.md), [snippet storage checks](../docs/Glow-4.5.8-Release-Notes.md), and [control audit](../docs/Glow-4.5.7-Release-Notes.md).
 

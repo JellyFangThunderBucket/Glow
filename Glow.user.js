@@ -1450,6 +1450,7 @@ function showPageMenu(target, x, y) {
 }
 
 /* Data extraction shared by the panel and either page-world distribution. */
+const noGraphQLOperations = Object.freeze([]);
 function observedGraphQLOperations(body, url) {
   // Attach a label only when the request exposes a GraphQL-over-HTTP envelope.
   function operation(value) {
@@ -1461,18 +1462,19 @@ function observedGraphQLOperations(body, url) {
     const named = typeof value.operationName === "string" ? value.operationName : match?.[2];
     return { type: match?.[1] || (match?.[3] ? "query" : ""), name: /^[_A-Za-z]\w{0,127}$/.test(named || "") ? named : "", persisted };
   }
-  if (body?.kind === "raw" && !body.truncated && body.data.length <= 131072) {
+  if (body?.kind === "raw" && !body.truncated && body.data.length <= 131072 && /^\s*[\[{]/.test(body.data)) {
     try {
       const data = JSON.parse(body.data);
       const operations = (Array.isArray(data) ? data.slice(0, 10) : [data]).map(operation).filter(Boolean);
       if (operations.length) return operations;
     } catch { /* A non-JSON body may still accompany a URL query. */ }
   }
+  if (!url?.includes("?")) return noGraphQLOperations;
   try {
     const params = new URL(url).searchParams;
     const found = operation({ query: params.get("query"), operationName: params.get("operationName") });
-    return found ? [found] : [];
-  } catch { return []; }
+    return found ? [found] : noGraphQLOperations;
+  } catch { return noGraphQLOperations; }
 }
 
 function inspectionCapabilities(view = window) {
@@ -10387,7 +10389,11 @@ function closeDevTools(silent) {
   const workspace = createWorkspace({
     root, grid: panelsEl, tools: tbActions, panels: PANEL_MAP,
     available: visibleTabIds, title: id => tabEls[id]?.dataset.label || id,
-    onLayout: id => id && id !== ST.activeTab ? switchTab(id) : syncWorkspacePanels(),
+    onLayout(id) {
+      if (id && id !== ST.activeTab) switchTab(id);
+      else syncWorkspacePanels();
+      syncPanelViewport();
+    },
     placeMenu: placeContextMenu, outside: onOutsideClick,
   });
   const shownPanels = new Set();
@@ -10432,7 +10438,6 @@ function closeDevTools(silent) {
       if (pluginState[id]) showPlugin(id);
       readyPanels.add(id);
     }
-    if (!keyboardPanel) applyBodyPadding();
   }
 
   function switchTab(id, fromRotation = false) {
@@ -11696,7 +11701,10 @@ function closeDevTools(silent) {
         lastSourceEditorHeight = editorHeight;
       }
       lastSourceEditor = sourceEditor;
-      if (!keyboard && !compactEditing && (!workspace.enabled || root.dataset.glowDock === "bottom" || SET.panelMaximized) && root.offsetHeight !== desiredSpacerHeight) applyBodyPadding();
+      if (!keyboard && !compactEditing) {
+        const spacer = workspace.enabled && root.dataset.glowDock !== "bottom" && !SET.panelMaximized ? 0 : root.offsetHeight;
+        if (spacer !== desiredSpacerHeight) applyBodyPadding(spacer);
+      }
       updateSel();
       if (panelShown("ua")) renderUA();
     });

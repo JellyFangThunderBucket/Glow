@@ -34,3 +34,18 @@ Before 4.6, one closed shadow root owned the frontend, but panel switching assum
 The references informed the pane arrangements and timing workflow. The timeline presents actual page-observed events. A native per-function flame graph requires an inspector backend.
 
 The [development guide](../userscript/README.md) lists the supported checks. Browser tests exercise both divider axes, docking, pane visibility, preset save/restore, reload, and repeated rotation while preserving the selected element and Console and Network sessions. The diagnostic tests exercise local HAR comparison and mapped source navigation. The [native report](IOS-EXTENSION.md) covers packaging and the compatibility matrix.
+
+## Chromium performance baseline
+
+The checked-in benchmark opened Glow on a document with 10,000 fixture elements, changed viewport orientation 20 times, issued 200 local fixture Fetch requests, and read heap usage after garbage collection. These are medians of three sequential paired cloud runs against 4.5.10 and 4.6.0 under the same Chromium build. Each per-run rotation percentile includes the viewport command and two animation frames.
+
+| Measurement | 4.5.10 | 4.6.0 |
+| --- | ---: | ---: |
+| Open time | 343 ms | 330 ms |
+| Rotation p50 | 83 ms | 101 ms |
+| Rotation p95 | 156 ms | 196 ms |
+| 200 fixture requests | 962 ms | 1,082 ms |
+| Post-GC JavaScript heap | 4.36 MiB | 4.67 MiB |
+| Browser-reported DOM nodes including fixture | 15,682 | 15,706 |
+
+This cloud fixture showed higher rotation latency, request burst time, and retained heap with the workspace. Request timings include Playwright routing and browser scheduling. The browser suites verify functional continuity; iPhone latency and memory still need measurement on the device.
