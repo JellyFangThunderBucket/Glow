@@ -1,10 +1,10 @@
+
+
+
+
+
+
 # Glow for Safari
-
-**[The Internet Is Fine — try the Glow playground](https://jellyfangthunderbucket.github.io/Glow/playground/)** · [Playground source](playground/)
-
-Unicorns, classified lasagna, suspicious socks, and intentional JavaScript disasters. Inspect everything.
-
-Glow brings Francesco De Stefano’s MobiDevTools panels to Safari on iPhone. It includes Console, Elements, Sources, Network, Application, Performance, Device, Guide, Pharos, and the React, Vue, Angular, and State inspectors.
 
 <a id="install-the-453-userscript-on-iphone"></a>
 
