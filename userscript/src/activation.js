@@ -69,7 +69,7 @@ function openGlowFromMenu(intent) {
 
 startNetworkCapture();
 modules.network.setEnabled(true);
-installLauncher();
+installPageMenuShortcut();
 const savedVisibility = readSession(sessionKey, null);
 if (savedVisibility === "open" || savedVisibility === "collapsed") activate(savedVisibility);
 

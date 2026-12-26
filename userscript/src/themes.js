@@ -1,5 +1,24 @@
 const glowThemeKey = "glow:theme";
+const brand = glowBrand.colors;
 const glowThemes = {
+  glow: {
+    label: "Glow",
+    colors: {
+      "glow-scheme": "dark",
+      bg: brand.midnight, bg1: brand.deepSteel, bg2: brand.deepSteel, bg3: "#375874",
+      bdr: brand.steelBlue, wht: brand.ceramicIvory, dim: brand.champagneTitanium,
+      acc: brand.iceBlue, info: brand.iceBlue, pur: brand.champagneTitanium, org: brand.warmLight,
+      "glow-ink-rgb": "248,232,216", "glow-accent-rgb": "179,208,232",
+      "glow-selected": brand.deepSteel, "glow-strong": brand.warmLight, "glow-on-fill": brand.ink,
+      "glow-status": brand.deepSteel, "glow-status-active": brand.iceBlue,
+      "glow-inset": brand.ink, "glow-shadow": "rgba(23,42,58,.65)",
+      "glow-hero-start": brand.deepSteel, "glow-hero-end": brand.midnight,
+      "glow-edge": brand.steelBlue + "80", "glow-outline": brand.iceBlue + "80",
+      "glow-tag": brand.iceBlue, "glow-keyword": brand.iceBlue, "glow-string": brand.ceramicIvory,
+      "glow-number": brand.champagneTitanium, "glow-comment": brand.champagneTitanium,
+      "glow-function": brand.warmLight, "glow-property": brand.iceBlue, "glow-regexp": brand.ceramicIvory,
+    },
+  },
   dark: { label: "Glow Dark" },
   dracula: {
     label: "Dracula",
@@ -45,8 +64,8 @@ const glowThemes = {
   },
 };
 
-const savedGlowTheme = readSession(glowThemeKey, "dark");
-let glowTheme = typeof savedGlowTheme === "string" && Object.hasOwn(glowThemes, savedGlowTheme) ? savedGlowTheme : "dark";
+const savedGlowTheme = readSession(glowThemeKey, "glow");
+let glowTheme = typeof savedGlowTheme === "string" && Object.hasOwn(glowThemes, savedGlowTheme) ? savedGlowTheme : "glow";
 
 function setGlowTheme(theme) {
   if (!Object.hasOwn(glowThemes, theme)) return;

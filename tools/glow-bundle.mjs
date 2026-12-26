@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 
 const root = new URL("../", import.meta.url);
 const read = path => readFile(new URL(path, root), "utf8");
-export const version = "4.6.2";
+export const version = "4.6.3";
 const source = name => read("userscript/src/" + name);
 const panelModules = [
   "styles", "beautify", "ai", "inspector", "plugin-api",
@@ -21,7 +21,7 @@ export async function bundleGlow(distribution) {
   return [
     "/*", license.trimEnd(), "*/", "(() => {", '"use strict";',
     'if (window.top !== window || typeof window[Symbol.for("glow.safari.activate")] === "function") return;',
-    "const glowBrand = " + JSON.stringify({ signature: brandTokens.signature, light: brandTokens.roles.light.accent,
+    "const glowBrand = " + JSON.stringify({ signature: brandTokens.signature, colors: brandTokens.colors, light: brandTokens.roles.light.accent,
       dark: brandTokens.roles.dark.accent, laurel: "data:image/png;base64," + laurel.toString("base64") }) + ";",
     "const glowDistribution = " + JSON.stringify(distribution) + ";",
     runtime, privacy, network, vitals, themes, icons, launcher, diagnostics, workspace, workspaceStyle,

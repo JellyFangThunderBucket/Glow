@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Glow",
-  "version": "4.6.2",
+  "version": "4.6.3",
   "description": "MobiDevTools for Safari. Inspect elements, console, sources, network, storage, performance, and frameworks.",
   "action": {
     "default_title": "Glow",

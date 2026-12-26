@@ -20,7 +20,7 @@ try {
     Element.prototype.attachShadow = function (options) {
       const root = attach.call(this, options);
       if (this.localName === "mobidevtools-host") window.panelForTest = root;
-      if (this.localName === "glow-launch-button") window.launcherForTest = root;
+      if (this.localName === "glow-context-menu") window.menuForTest = root;
       return root;
     };
   });
@@ -30,21 +30,17 @@ try {
     if (path === "/Glow.user.js") return route.fulfill({ body: source, contentType: "text/javascript" });
     return route.fulfill({
       contentType: "text/html",
-      body: '<!doctype html><meta name="viewport" content="width=device-width"><title>Glow mobile fixture</title><h1>Hold here</h1><script src="/Glow.user.js"></script><script>console.log("fixture startup")</script>',
+      body: '<!doctype html><meta name="viewport" content="width=device-width"><title>Glow mobile fixture</title><h1>Glow menu fixture</h1><script src="/Glow.user.js"></script><script>console.log("fixture startup")</script>',
     });
   });
   await page.goto("https://glow.test/");
-  const position = () => page.evaluate(() => {
-    const rect = launcherForTest.querySelector("button").getBoundingClientRect();
-    return [rect.x + rect.width / 2, rect.y + rect.height / 2];
-  });
-  const launch = async () => page.touchscreen.tap(...await position());
-  const [x, y] = await position();
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x - 90, y - 80, { steps: 4 });
-  await page.mouse.up();
-  assert.ok((await position())[0] < x - 70);
+  const launch = async () => {
+    await page.keyboard.press("Alt+Shift+g");
+    await page.waitForFunction(() => document.querySelector("glow-context-menu"));
+    await page.evaluate(() => menuForTest.querySelector('[data-action="open"]').focus());
+    await page.keyboard.press("Enter");
+  };
+  assert.equal(await page.locator("glow-launch-button").count(), 0);
   assert.equal(await page.locator("mobidevtools-host").count(), 0);
   assert.equal(await page.locator("glow-context-menu").count(), 0);
   await launch();
@@ -61,8 +57,9 @@ try {
   assert.equal(await page.locator("glow-context-menu").count(), 0);
   await launch();
   await page.waitForFunction(() => panelForTest.querySelector("#mdt-root.open"));
+  assert.equal(await page.locator("glow-launch-button").count(), 0);
   assert.deepEqual(errors, []);
-  console.log("Passed mobile browser checks for launcher, console, reload capture, closing, and reopening.");
+  console.log("Passed mobile browser checks for page-menu activation, console, reload capture, closing, and reopening.");
 } finally {
   await browser.close();
 }

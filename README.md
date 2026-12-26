@@ -8,13 +8,13 @@
 
 1. Install [Userscripts from the App Store](https://apps.apple.com/app/userscripts/id1463298887), open it to set up its scripts folder, and enable it under **Settings → Apps → Safari → Extensions**.
 2. In Safari, open the [standalone Glow.user.js](https://raw.githubusercontent.com/JellyFangThunderBucket/Glow/main/Glow.user.js). Tap **Userscripts** in Safari’s page menu and select the install prompt. If the prompt is absent, save the file as `Glow.user.js` in your Userscripts folder in Files.
-3. Visit the site you want to inspect, allow Userscripts access, and reload. Tap the plain floating button to open Glow. Drag it to move it. If you already have Glow, replace the previous file.
+3. Visit the site you want to inspect, allow Userscripts access, and reload. Open the page menu with **Option/Alt + Shift + G**, then choose **Open Glow**. For touch-only opening, use the native Glow Safari extension’s action. If you already have Glow, replace the previous file.
 
 The userscript contains its own code and styles. Installation uses the Userscripts Safari extension and requires no Glow app, Mac, build, certificate, or profile.
 
 Install the optional [Glow Changes companion userscript](https://raw.githubusercontent.com/JellyFangThunderBucket/Glow/main/companions/Glow-Changes.user.js) to add a CSS override editor and a before-and-after log for inline style and class changes. [Companion guide](companions/README.md)
 
-Open **Panels (⋮) → Theme** to switch between **Glow Dark**, **Dracula**, and **Chrome DevTools Light**. Glow remembers the choice when you reload the site in the same Safari tab.
+Open **Panels (⋮) → Theme** to switch between the default **Glow** brand theme, **Glow Dark**, **Dracula**, and **Chrome DevTools Light**. Glow remembers the choice when you reload the site in the same Safari tab.
 
 Tap the **square beside minimize** to fill Safari’s visible page area. Tap the overlapping squares to restore your docked height. In **Sources → Snippets**, tap the code to edit it above the keyboard.
 
@@ -22,6 +22,7 @@ Network capture starts when the userscript runs. Minimize and close leave Networ
 
 In landscape, tap **◫** to dock Glow on the left, right, or bottom and show up to three live inspectors. Drag the dividers to resize them. Apply a preset or save your own arrangement.
 
+- [4.6.3 Glow theme and launcher removal](docs/GLOW-4.6.3.md)
 - [4.6.2 Targeted audit fixes and branding](docs/GLOW-4.6.2.md)
 - [4.6.1 Companion and page-plugin compatibility](companions/README.md)
 - [4.6.0 Landscape workspace, architecture, and limitations](docs/LANDSCAPE-WORKSPACE.md)

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Glow
 // @namespace    Glow
-// @version      4.6.2
+// @version      4.6.3
 // @description  Glow developer tools for Safari
 // @match        http://*/*
 // @match        https://*/*
@@ -41,7 +41,7 @@ to remove all third-party dependencies and to provide a cleaner, fully native, a
 (() => {
 "use strict";
 if (window.top !== window || typeof window[Symbol.for("glow.safari.activate")] === "function") return;
-const glowBrand = {"signature":"FDS–4.5.2","light":"#2D4C68","dark":"#B3D0E8","laurel":"data:image/png;base64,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"};
+const glowBrand = {"signature":"FDS–4.5.2","colors":{"steelBlue":"#5983A9","ceramicIvory":"#F8E8D8","champagneTitanium":"#C5B8A6","warmLight":"#FEF2E8","metalShadow":"#8C7665","deepSteel":"#2D4C68","midnight":"#203345","iceBlue":"#B3D0E8","porcelain":"#F7F4EF","ink":"#172A3A"},"light":"#2D4C68","dark":"#B3D0E8","laurel":"data:image/png;base64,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"};
 const glowDistribution = "userscript";
 /* Runs in the inspected page. This runtime has no extension APIs or native bridge. */
 const modules = Object.create(null);
@@ -1116,7 +1116,26 @@ function createVitals() {
 }
 
 const glowThemeKey = "glow:theme";
+const brand = glowBrand.colors;
 const glowThemes = {
+  glow: {
+    label: "Glow",
+    colors: {
+      "glow-scheme": "dark",
+      bg: brand.midnight, bg1: brand.deepSteel, bg2: brand.deepSteel, bg3: "#375874",
+      bdr: brand.steelBlue, wht: brand.ceramicIvory, dim: brand.champagneTitanium,
+      acc: brand.iceBlue, info: brand.iceBlue, pur: brand.champagneTitanium, org: brand.warmLight,
+      "glow-ink-rgb": "248,232,216", "glow-accent-rgb": "179,208,232",
+      "glow-selected": brand.deepSteel, "glow-strong": brand.warmLight, "glow-on-fill": brand.ink,
+      "glow-status": brand.deepSteel, "glow-status-active": brand.iceBlue,
+      "glow-inset": brand.ink, "glow-shadow": "rgba(23,42,58,.65)",
+      "glow-hero-start": brand.deepSteel, "glow-hero-end": brand.midnight,
+      "glow-edge": brand.steelBlue + "80", "glow-outline": brand.iceBlue + "80",
+      "glow-tag": brand.iceBlue, "glow-keyword": brand.iceBlue, "glow-string": brand.ceramicIvory,
+      "glow-number": brand.champagneTitanium, "glow-comment": brand.champagneTitanium,
+      "glow-function": brand.warmLight, "glow-property": brand.iceBlue, "glow-regexp": brand.ceramicIvory,
+    },
+  },
   dark: { label: "Glow Dark" },
   dracula: {
     label: "Dracula",
@@ -1162,8 +1181,8 @@ const glowThemes = {
   },
 };
 
-const savedGlowTheme = readSession(glowThemeKey, "dark");
-let glowTheme = typeof savedGlowTheme === "string" && Object.hasOwn(glowThemes, savedGlowTheme) ? savedGlowTheme : "dark";
+const savedGlowTheme = readSession(glowThemeKey, "glow");
+let glowTheme = typeof savedGlowTheme === "string" && Object.hasOwn(glowThemes, savedGlowTheme) ? savedGlowTheme : "glow";
 
 function setGlowTheme(theme) {
   if (!Object.hasOwn(glowThemes, theme)) return;
@@ -1218,82 +1237,9 @@ function glowThemeCSS() {
   };
 })();
 
-const glowSurfaceSelector = "mobidevtools-host,mobidevtools-plugin-layer,glow-page-spacer,glow-context-menu,glow-launch-button";
+const glowSurfaceSelector = "mobidevtools-host,mobidevtools-plugin-layer,glow-page-spacer,glow-context-menu";
 
-let launcherHost;
-
-function setLauncherVisible(visible) {
-  launcherHost?.style.setProperty("display", visible ? "contents" : "none", "important");
-}
-
-function installLauncher() {
-  function mount() {
-    const host = launcherHost = document.createElement("glow-launch-button");
-    host.style.setProperty("all", "initial", "important");
-    setLauncherVisible(!panelReady || launchVisibility !== "open");
-    const shadow = host.attachShadow({ mode: "closed" });
-    installStyle(shadow, `
-      button { position:fixed; z-index:2147483647; width:36px; height:36px; padding:0;
-        border:1px solid #777; border-radius:50%; background:#333; opacity:.8;
-        touch-action:none; cursor:grab; -webkit-tap-highlight-color:transparent; }
-      button:focus-visible { outline:2px solid #569cd6; outline-offset:2px; }
-    `);
-    const button = document.createElement("button");
-    button.type = "button";
-    button.setAttribute("aria-label", "Open Glow");
-    let position, drag, suppressClick = false;
-    try { position = JSON.parse(localStorage.getItem("glow:launcher-position")); } catch {}
-    function bounds() {
-      const view = window.visualViewport;
-      const left = (view?.offsetLeft || 0) + 8, top = (view?.offsetTop || 0) + 8;
-      return { left, top, width: Math.max(0, (view?.width || innerWidth) - 52),
-        height: Math.max(0, (view?.height || innerHeight) - 52) };
-    }
-    const clamp = n => Math.max(0, Math.min(1, n));
-    function place() {
-      const { left, top, width, height } = bounds();
-      button.style.left = left + width * (Number.isFinite(position?.x) ? clamp(position.x) : 1) + "px";
-      button.style.top = top + height * (Number.isFinite(position?.y) ? clamp(position.y) : .7) + "px";
-    }
-    button.addEventListener("pointerdown", event => {
-      if (!event.isPrimary || event.button !== 0) return;
-      suppressClick = false;
-      const rect = button.getBoundingClientRect();
-      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top };
-      button.setPointerCapture(event.pointerId);
-    });
-    button.addEventListener("pointermove", event => {
-      if (drag?.id !== event.pointerId) return;
-      const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
-      if (!suppressClick && Math.hypot(dx, dy) < 6) return;
-      suppressClick = true;
-      const { left, top, width, height } = bounds();
-      position = { x: clamp((drag.left + dx - left) / (width || 1)),
-        y: clamp((drag.top + dy - top) / (height || 1)) };
-      place();
-    });
-    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
-      button.addEventListener(type, event => {
-        if (drag?.id !== event.pointerId) return;
-        drag = null;
-        if (suppressClick && position) {
-          try { localStorage.setItem("glow:launcher-position", JSON.stringify(position)); } catch {}
-        }
-      });
-    }
-    button.addEventListener("click", event => {
-      event.stopPropagation();
-      if (event.isTrusted && (!suppressClick || event.detail === 0)) openGlowFromMenu({});
-    });
-    window.addEventListener("resize", place, { passive: true });
-    window.visualViewport?.addEventListener("resize", place, { passive: true });
-    window.visualViewport?.addEventListener("scroll", place, { passive: true });
-    shadow.append(button);
-    document.documentElement.append(host);
-    place();
-  }
-  if (document.documentElement) mount();
-  else document.addEventListener("DOMContentLoaded", mount, { once: true });
+function installPageMenuShortcut() {
   window.addEventListener("keydown", event => {
     if (event.isTrusted && pageMenu && event.key === "Escape") {
       event.preventDefault();
@@ -8771,7 +8717,7 @@ function mountPanel() {
 /* Glow panel, adapted from MobiDevTools 4.5.2 (MIT). */
 (function () {
   "use strict";
-  const MDT_VERSION = "4.6.2";
+  const MDT_VERSION = "4.6.3";
   const PANEL_T0 = Date.now();
 
   /* ═══════════════════════════════════════════════════════════
@@ -9038,10 +8984,9 @@ function mountPanel() {
     b.addEventListener("click", () => switchTab(t.id));
     tabStrip.appendChild(b); tabEls[t.id] = b;
   });
-  /* 4.2: "–" minimizes to the floating button, "✕" closes DevTools on this page
-     (nothing left on the page; reopen from the toolbar icon). */
+  /* Minimize and close continue to use the existing page menu and extension action. */
   const minBtn = el("button"); minBtn.id = "mdt-minbtn"; minBtn.textContent = "\u2013";
-  minBtn.title = "Minimize (tap the floating button to reopen)";
+  minBtn.title = "Minimize Glow";
   const menuBtn = el("button"); menuBtn.id = "mdt-menubtn"; menuBtn.textContent = "\u22ee";
   menuBtn.title = "Panels: show, hide, reorder (Ctrl+[ / Ctrl+] to switch)";
   menuBtn.setAttribute("aria-haspopup", "dialog"); menuBtn.setAttribute("aria-expanded", "false");
@@ -10292,8 +10237,7 @@ domSide.appendChild(listenersBody);
   function showPanel() {
     const wasVisible = visible;
     visible = true;
-    setLauncherVisible(false);
-    attachHost();
+      attachHost();
     hostWatcher.observe(document.documentElement, { childList: true });
     root.classList.add("open");
     root.inert = false;
@@ -10312,8 +10256,7 @@ domSide.appendChild(listenersBody);
   function hidePanel() {
     const wasVisible = visible;
     visible = false;
-    setLauncherVisible(true);
-    if (inspecting) cancelPick();
+      if (inspecting) cancelPick();
     endResize(true);
     closeTabMenu();
     activeDismiss?.();
@@ -10399,7 +10342,7 @@ function closeDevTools(silent) {
   updateSel();
   try { glowRuntime.send({ action: "closeDevTools" }); } catch (e) {}
   if (silent) return;
-  mdtCloseToast.textContent = "Tap the floating button to reopen Glow.";
+  mdtCloseToast.textContent = "Reopen Glow from Safari Extensions or with Option/Alt + Shift + G.";
   mdtCloseToast.classList.add("on");
   clearTimeout(closeDevTools._t);
   closeDevTools._t = setTimeout(function () { mdtCloseToast.classList.remove("on"); }, 4000);
@@ -17769,7 +17712,7 @@ function openGlowFromMenu(intent) {
 
 startNetworkCapture();
 modules.network.setEnabled(true);
-installLauncher();
+installPageMenuShortcut();
 const savedVisibility = readSession(sessionKey, null);
 if (savedVisibility === "open" || savedVisibility === "collapsed") activate(savedVisibility);
 

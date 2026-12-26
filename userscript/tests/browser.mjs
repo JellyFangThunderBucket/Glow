@@ -186,13 +186,15 @@ try {
   const { page, errors } = await setup();
   const u = ui(page);
 
-  await scenario("Hold-menu launcher, all 13 panels, minimization, close, and independent network capture", async () => {
+  await scenario("Page-menu activation without a floating button, all 13 panels, minimization, close, and independent network capture", async () => {
     assert.equal(await page.locator("mobidevtools-host").count(), 0);
+    assert.equal(await page.locator("glow-launch-button").count(), 0);
     await launch(page);
     const names = await page.evaluate(() => [...glowPanel.querySelectorAll(".mdt-tab")].map(tab => tab.dataset.tab).sort());
     assert.deepEqual(names, ["elements", "console", "sources", "network", "perf", "storage", "ua", "guide", "pharos", "react", "vue", "angular", "state"].sort());
     await u.click("#mdt-minbtn");
     assert.equal(await u.q("#mdt-fab"), null);
+    assert.equal(await page.locator("glow-launch-button").count(), 0);
     await launch(page);
     await u.pending("#mdt-root.open");
     await u.click("#mdt-closebtn");
@@ -300,7 +302,10 @@ try {
     const menuColor = () => themedPage.evaluate(() => getComputedStyle(glowPageMenu.querySelector(".card")).backgroundColor);
     try {
       const initialPageColors = await pageColors();
-      await launch(themedPage);
+      await openPageMenu(themedPage);
+      assert.equal(await menuColor(), "rgb(32, 51, 69)");
+      await choosePageAction(themedPage, "open");
+      await controls.pending("#mdt-root.open");
       await controls.tab("sources");
       await controls.clickText("app.js", "#mdt-src-nav .mdt-tree-label");
       await controls.pending("#mdt-src-code .tok-kw");
@@ -308,7 +313,9 @@ try {
       assert.deepEqual(await themedPage.evaluate(picker => {
         const select = glowPanel.querySelector(picker);
         return [select.value, [...select.options].map(option => option.textContent)];
-      }, picker), ["dark", ["Glow Dark", "Dracula", "Chrome DevTools Light"]]);
+      }, picker), ["glow", ["Glow", "Glow Dark", "Dracula", "Chrome DevTools Light"]]);
+      assert.deepEqual(await readColors(), ["rgb(32, 51, 69)", "dark", "rgb(179, 208, 232)"]);
+      await choose("dark");
       assert.deepEqual(await readColors(), ["rgb(30, 30, 30)", "dark", "rgb(86, 156, 214)"]);
       await choose("dracula");
       assert.deepEqual(await readColors(), ["rgb(40, 42, 54)", "dark", "rgb(255, 121, 198)"]);
