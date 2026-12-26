@@ -1,8 +1,4 @@
-
-
-
-
-
+<p align="center"><img src="./assets/brand/glow-readme.png" width="150" alt="Glow"></p>
 
 # Glow for Safari
 
@@ -26,6 +22,7 @@ Network capture starts when the userscript runs. Minimize and close leave Networ
 
 In landscape, tap **◫** to dock Glow on the left, right, or bottom and show up to three live inspectors. Drag the dividers to resize them. Apply a preset or save your own arrangement.
 
+- [4.6.2 Targeted audit fixes and branding](docs/GLOW-4.6.2.md)
 - [4.6.1 Companion and page-plugin compatibility](companions/README.md)
 - [4.6.0 Landscape workspace, architecture, and limitations](docs/LANDSCAPE-WORKSPACE.md)
 - [Safari Web Extension and IPA packaging](docs/IOS-EXTENSION.md)

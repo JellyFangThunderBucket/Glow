@@ -22,7 +22,9 @@
   HOST.style.setProperty("all", "initial", "important");
   HOST.style.setProperty("display", "contents", "important");
   const SHADOW = HOST.attachShadow({ mode: "closed" });
-  installStyle(SHADOW, modules.MDT_STYLES(IS_MOBILE, IS_IOS).replace(/:root\s*\{/g, ":host {") + workspaceCSS);
+  installStyle(SHADOW, modules.MDT_STYLES(IS_MOBILE, IS_IOS).replace(/:root\s*\{/g, ":host {") + workspaceCSS + `
+    .glow-heritage { color:${glowBrand.dark}; }
+    :host([data-glow-theme="light"]) .glow-heritage { color:${glowBrand.light}; }`);
   /* Shadow-aware lookups for code that used document.* on our own UI */
   const $q = (sel) => SHADOW.querySelector(sel);
   const isToolNode = node => node?.matches?.(glowSurfaceSelector);
@@ -3776,7 +3778,7 @@ function closeDevTools(silent) {
       if (n.reqBody) {
         any = true;
         if (n.reqBody.kind === "form") {
-          dsec("Form Data");
+          dsec("Form Data" + (n.reqBody.truncated ? " (truncated)" : ""));
           Object.keys(n.reqBody.data).forEach(function (k) { [].concat(n.reqBody.data[k]).forEach(function (v) { drow(k, v); }); });
         } else if (n.reqBody.kind === "raw") {
           dsec("Request Payload" + (n.reqBody.truncated ? " (truncated)" : ""));
@@ -3831,7 +3833,7 @@ function closeDevTools(silent) {
               netDetBody.appendChild(img);
               return;
             }
-            const result = await refetch(entry);
+            const result = await refetch(entry, current);
             if (!current()) return;
             if (result.body == null) {
               failure = note(result.note || "Safari did not expose a readable response.");
@@ -3892,33 +3894,24 @@ function closeDevTools(silent) {
       pre.appendChild(ln);
     });
     box.appendChild(pre);
-    if (big || lines.length > 5000) box.appendChild(el("div", "mdt-net-note")).textContent = "Response truncated in the viewer. Use “Copy” for the full text.";
+    if (big || lines.length > 5000) box.appendChild(el("div", "mdt-net-note")).textContent = "Display shortened. Copy to get the full captured preview.";
     const cp = el("button", "mdt-chip"); cp.textContent = "Copy response"; cp.addEventListener("click", async () => { if (await copyText(txt)) cp.textContent = "✓ Copied"; });
     netDetBody.appendChild(cp);
     netDetBody.appendChild(box);
   }
-  async function refetch(entry) {
+  async function refetch(entry, current) {
     try {
       const response = await modules.network.fetch(entry.url, {
         cache: "force-cache", credentials: mdtCred(entry.url), signal: AbortSignal.timeout?.(12000),
       });
       if (!response.ok) throw new Error("HTTP " + response.status);
       if (!response.body) return { body: null, note: "Safari did not expose a readable response." };
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      const limit = 128 * 1024;
-      let size = 0, body = "", truncated = false;
-      try {
-        while (size < limit) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          body += decoder.decode(value.subarray(0, limit - size), { stream: true });
-          size += value.length;
-        }
-        if (size >= limit) truncated = true;
-      } finally { void reader.cancel().catch(() => {}); }
-      return { body: body + decoder.decode(), mime: response.headers.get("content-type"),
-        note: "Loaded again. This is a new read, not the original response." + (truncated ? " Showing up to 128 KiB." : "") };
+      if (!current()) { void response.body.cancel().catch(() => {}); return { body: null }; }
+      const result = await modules.network.readBody(response.body);
+      if (!result) return { body: null, note: "The resource preview was canceled or timed out." };
+      return { ...result, mime: response.headers.get("content-type"),
+        note: "Loaded again. This is a new read, not the original response." +
+          (result.truncated ? " Body preview truncated at the capture limit." : "") };
     } catch (error) { return { body: null, note: "Could not load the resource: " + error.message }; }
   }
 
@@ -4017,7 +4010,7 @@ function closeDevTools(silent) {
         _glow: { methodUnavailable: !n.method, statusUnavailable: n.status == null, source: n.source || n.type, timingSource: n.timingSource, transferSize: n.size,
           requestHeadersUnavailable: n.reqHeaders == null, responseHeadersUnavailable: n.resHeaders == null,
           requestBodyState: n.reqBody ? (n.reqBody.truncated ? "truncated" : "captured") : n.bodyKnown ? "empty" : "unavailable",
-          responseBodyState: response ? (response.note ? "truncated" : "captured") : "unavailable",
+          responseBodyState: response ? (response.truncated ? "truncated" : "captured") : "unavailable",
           requestBodyReason: n.requestBodyReason, responseBodyReason: n.bodyReason,
           observation: n.observedState, serviceWorker: n.serviceWorker, frames: n.frames },
       };
@@ -7909,7 +7902,7 @@ function renderWorkspaceTree(ws, container) {
     inp.addEventListener("blur", function () { finish(true); });
   }
   function isGlowStorageKey(store, key) {
-    return key.startsWith(store === sessionStorage ? "glow:" : snippetKeyPrefix);
+    return key.startsWith("glow:");
   }
   function loadKeyValueStore(name, store) {
     const rows = [];
@@ -8301,7 +8294,8 @@ function renderWorkspaceTree(ws, container) {
     try {
       if (id === "local" || id === "session") {
         const store = id === "local" ? localStorage : sessionStorage;
-        for (const key of Object.keys(store)) if (!isGlowStorageKey(store, key)) store.removeItem(key);
+        const keys = Array.from({ length: store.length }, (_, index) => store.key(index));
+        for (const key of keys) if (key != null && !isGlowStorageKey(store, key)) store.removeItem(key);
       } else if (id === "cookies") {
         for (const name of new Set(visibleCookies().map(cookie => cookie.name))) deleteVisibleCookie(name);
         if (visibleCookies().length) throw new Error("Some cookies could not be removed.");
@@ -8423,7 +8417,16 @@ function renderWorkspaceTree(ws, container) {
     counter.appendChild(stLabel); counter.appendChild(dots); wrap.appendChild(counter);
     var supportRow = el("div");
     supportRow.style.cssText = "text-align:center;padding:4px 14px 0;flex-shrink:0;";
-    supportRow.appendChild(support); wrap.appendChild(supportRow);
+    const heritage = sp("glow-heritage");
+    const laurel = el("img");
+    laurel.alt = "";
+    laurel.addEventListener("error", () => laurel.remove(), { once: true });
+    laurel.src = glowBrand.laurel;
+    heritage.style.cssText = "display:inline-flex;align-items:center;gap:4px;padding-inline:4px;vertical-align:middle;" +
+      "font:600 12px var(--ui);letter-spacing:.04em;";
+    laurel.style.cssText = "width:17px;height:17px;object-fit:contain;margin-inline:2px;";
+    heritage.append(laurel, tx(glowBrand.signature));
+    supportRow.append(support, heritage); wrap.appendChild(supportRow);
 
     /* ── Main card ── */
     var card = el("div");

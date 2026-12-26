@@ -98,6 +98,8 @@ test("network capture preserves fetch streams and rejections, correlates timing 
   });
   const failure = new Error("native rejection");
   let publishTiming;
+  const stalled = [];
+  let applicationCancels = 0;
   Object.assign(page, {
     document, location: new URL(document.baseURI),
     performance: { timeOrigin: 1000, now: () => 5, getEntriesByType: () => [] },
@@ -110,6 +112,13 @@ test("network capture preserves fetch streams and rejections, correlates timing 
     },
     fetch: async input => {
       if (input === "/fail") throw failure;
+      if (typeof input === "string" && input.startsWith("/stall")) {
+        return new Response(new ReadableStream({
+          start(controller) { stalled.push(controller); },
+          cancel() { applicationCancels++; },
+        }), { headers: { "content-type": "text/plain" } });
+      }
+      if (input === "/exact") return new Response("x".repeat(128 * 1024), { headers: { "content-type": "text/plain" } });
       if (input === "/stream") {
         return new Response(new ReadableStream({
           start(controller) {
@@ -156,6 +165,47 @@ test("network capture preserves fetch streams and rejections, correlates timing 
     assert.ok(retained.reduce((sum, item) => sum + item.bytes, 0) <= 1024 * 1024);
     assert.ok(retained.some(item => item.body.length === 128 * 1024 && /truncated/.test(item.note)));
     await assert.rejects(page.fetch("/fail"), error => error === failure);
+    api.clear();
+    const originalStreams = await Promise.all(Array.from({ length: 6 }, (_, i) => page.fetch("/stall-" + i)));
+    const manual = api.readBody(new ReadableStream({}));
+    api.clear();
+    assert.equal(await manual, null);
+    const exact = await page.fetch("/exact");
+    assert.equal((await exact.text()).length, 128 * 1024);
+    for (const controller of stalled) {
+      controller.enqueue(new TextEncoder().encode("application stream still readable"));
+      controller.close();
+    }
+    for (const original of originalStreams) assert.equal(await original.text(), "application stream still readable");
+    assert.equal(applicationCancels, 0);
+    assert.equal(api.snapshot().length, 1);
+    const exactRecord = api.snapshot()[0];
+    for (let i = 0; i < 20 && !api.body(exactRecord.id); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(api.body(exactRecord.id)?.truncated, false);
+    const over = await api.readBody(new Response("x".repeat(128 * 1024 + 1)).body);
+    assert.equal(over.truncated, true);
+    assert.equal(over.body.length, 128 * 1024);
+
+    const form = new FormData();
+    for (let i = 0; i < 50; i++) form.append("repeat", '"'.repeat(4500));
+    form.append("x".repeat(512 * 1024), "long key");
+    await (await page.fetch("/form", { method: "POST", body: form })).text();
+    const payload = api.snapshot().find(item => item.url.endsWith("/form")).reqBody;
+    assert.ok(JSON.stringify(payload).length <= 128 * 1024);
+    assert.equal(payload.data.repeat[0].length, 4096);
+    assert.equal(payload.truncated, true);
+    const small = new FormData();
+    small.append("__proto__", "a");
+    small.append("__proto__", "b");
+    await (await page.fetch("/small", { method: "POST", body: small })).text();
+    const smallPayload = api.snapshot().find(item => item.url.endsWith("/small")).reqBody;
+    assert.equal(smallPayload.truncated, false);
+    assert.equal(smallPayload.data.__proto__.join(","), "a,b");
+    const encoded = new URLSearchParams({ giant: "é".repeat(512 * 1024) });
+    await (await page.fetch("/encoded", { method: "POST", body: encoded })).text();
+    const rawPayload = api.snapshot().find(item => item.url.endsWith("/encoded")).reqBody;
+    assert.equal(rawPayload.truncated, true);
+    assert.equal(rawPayload.data.length, 128 * 1024);
   } finally {
     api.setEnabled(false);
   }
@@ -182,7 +232,13 @@ test("GraphQL inspection only labels readable operation envelopes", async () => 
   assert.equal(get(raw({ query: "search text" }), url).length, 0);
   assert.equal(get({ ...raw({ query: "{ message }" }), truncated: true }, url).length, 0);
   assert.equal(get(raw([{ query: "{ message }" }, { query: "mutation Update { setValue }" }]), url)[1].name, "Update");
-  assert.equal(get(null, url + "?query=" + encodeURIComponent("query Status { status }"))[0].name, "Status");
+  assert.equal(get(null, url + "?query=" + encodeURIComponent("# before\r\nquery # between\r Status { status }"))[0].name, "Status");
+  const operations = get(raw([{ query: "\uFEFF, # first\n # second\nmutation , Update { setValue }" },
+    { query: "# shorthand\n{ message }" }, { query: "queryLike Q { message }" }]), url);
+  assert.equal(operations.length, 2);
+  assert.equal(operations[0].name, "Update");
+  assert.equal(operations[1].type, "query");
+  assert.equal(get(raw({ query: "# comment without an operation" }), url).length, 0);
 });
 
 test("source map lookup handles multiple lines, unmapped segments and invalid maps", async () => {

@@ -1,15 +1,36 @@
 /* Data extraction shared by the panel and either page-world distribution. */
 const noGraphQLOperations = Object.freeze([]);
+// GraphQL ignores BOM, whitespace, commas and line comments between tokens.
+function graphQLOperationHeader(query) {
+  const ignored = /(?:[\uFEFF \t\r\n,]|#[^\r\n]*)*/y;
+  const name = /[_A-Za-z][_A-Za-z0-9]*/y;
+  let at = 0;
+  function skip() { ignored.lastIndex = at; ignored.exec(query); at = ignored.lastIndex; }
+  function word() {
+    name.lastIndex = at;
+    const token = name.exec(query)?.[0] || "";
+    at += token.length;
+    return token;
+  }
+  skip();
+  if (query[at] === "{") return { type: "query", name: "" };
+  const type = word();
+  if (!["query", "mutation", "subscription"].includes(type)) return null;
+  skip();
+  const operationName = word();
+  skip();
+  return ["(", "@", "{"].includes(query[at]) ? { type, name: operationName } : null;
+}
 function observedGraphQLOperations(body, url) {
   // Attach a label only when the request exposes a GraphQL-over-HTTP envelope.
   function operation(value) {
     if (!value || typeof value !== "object") return null;
-    const query = typeof value.query === "string" ? value.query.trimStart() : "";
-    const match = /^(query|mutation|subscription)\b\s*([_A-Za-z]\w*)?|^(\{)/.exec(query);
+    const query = typeof value.query === "string" ? value.query : "";
+    const match = graphQLOperationHeader(query);
     const persisted = Boolean(value.extensions?.persistedQuery?.sha256Hash);
     if (!match && !persisted) return null;
-    const named = typeof value.operationName === "string" ? value.operationName : match?.[2];
-    return { type: match?.[1] || (match?.[3] ? "query" : ""), name: /^[_A-Za-z]\w{0,127}$/.test(named || "") ? named : "", persisted };
+    const named = typeof value.operationName === "string" ? value.operationName : match?.name;
+    return { type: match?.type || "", name: /^[_A-Za-z]\w{0,127}$/.test(named || "") ? named : "", persisted };
   }
   if (body?.kind === "raw" && !body.truncated && body.data.length <= 131072 && /^\s*[\[{]/.test(body.data)) {
     try {

@@ -1,0 +1,36 @@
+{
+  "name": "Glow",
+  "brandVersion": "1.0",
+  "signature": "FDS–4.5.2",
+  "iconInscription": "fds_4.5.2",
+  "colors": {
+    "steelBlue": "#5983A9",
+    "ceramicIvory": "#F8E8D8",
+    "champagneTitanium": "#C5B8A6",
+    "warmLight": "#FEF2E8",
+    "metalShadow": "#8C7665",
+    "deepSteel": "#2D4C68",
+    "midnight": "#203345",
+    "iceBlue": "#B3D0E8",
+    "porcelain": "#F7F4EF",
+    "ink": "#172A3A"
+  },
+  "roles": {
+    "light": {"surface": "#F7F4EF", "text": "#172A3A", "accent": "#2D4C68"},
+    "dark": {"surface": "#203345", "text": "#F8E8D8", "accent": "#B3D0E8"}
+  },
+  "typography": {
+    "ui": "system-ui, -apple-system, sans-serif",
+    "monospace": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "signatureSizePx": 12,
+    "signatureWeight": 600,
+    "signatureTracking": "0.04em"
+  },
+  "effects": {"halo": "0 0 12px rgba(254, 242, 232, .16)"},
+  "assets": {
+    "nativeIcon": "assets/glow-app-icon-1024.png",
+    "readmeIcon": "assets/glow-readme.png",
+    "smallMark": "assets/glow-laurel-64.png",
+    "smallMark2x": "assets/glow-laurel-128.png"
+  }
+}

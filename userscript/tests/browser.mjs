@@ -92,11 +92,14 @@ async function setup(url = "https://glow.test/normal", storageState, configure) 
       json: { token: "private-response", visible: "public-response" },
       headers: { "X-Sample": "visible", "X-API-Key": "private-response-header" },
     });
+    if (path === "/api/exact-limit" || path === "/api/over-limit") return route.fulfill({
+      body: "x".repeat(128 * 1024 + Number(path === "/api/over-limit")), contentType: "text/plain",
+    });
     if (path === "/api/empty") return route.fulfill({ status: 204, body: "" });
     if (path === "/api/missing") return route.fulfill({ status: 404, body: "Missing" });
     if (path.startsWith("/burst/")) return route.fulfill({ json: { ok: true } });
     if (path === "/api/reject") return route.abort("failed");
-    const headers = path === "/strict" ? { "Content-Security-Policy": "script-src 'self'; style-src 'self'" } : {};
+    const headers = path === "/strict" ? { "Content-Security-Policy": "script-src 'self'; style-src 'self'; img-src 'none'" } : {};
     return route.fulfill({ contentType: "text/html", body: html, headers });
   });
   await configure?.(page);
@@ -974,6 +977,10 @@ try {
     });
     assert.equal(result.duplicates, 1);
     assert.ok(result.size > 175);
+    await page.evaluate(async () => {
+      for (const name of ["exact-limit", "over-limit"]) await (await fetch("/api/" + name)).text();
+    });
+    await u.waitText("#mdt-net-list", "over-limit");
     const download = page.waitForEvent("download");
     await u.click('button[title="Export HAR"]');
     const harFile = await download;
@@ -981,6 +988,11 @@ try {
     const item = archive.log.entries.find(entry => entry.request.method === "POST" && entry.request.url.includes("/api/items"));
     assert.equal(item.response.status, 200);
     assert.ok(!JSON.stringify(item).includes("private-"));
+    for (const [name, state] of [["exact-limit", "captured"], ["over-limit", "truncated"]]) {
+      const entry = archive.log.entries.find(entry => entry.request.url.endsWith("/api/" + name));
+      assert.equal(entry._glow.responseBodyState, state);
+      assert.equal(entry.response.content.text.length, 128 * 1024);
+    }
     await u.click('button[title="Clear network log"]');
     assert.equal(await page.evaluate(() => glowPanel.querySelectorAll(".mdt-net-row").length), 0);
   });
@@ -1174,6 +1186,20 @@ try {
     await u.click("#mdt-app-toolbar button.danger");
     assert.equal(await page.evaluate(() => sessionStorage.getItem("site-fixture")), null);
     assert.ok(await page.evaluate(() => sessionStorage.getItem("glow:activation")));
+    const protectedKeys = ["glow:snippet:clear-fixture", "glow:launcher-position",
+      "glow:landscape-workspace:presets", "glow:companion:changes:v1"];
+    await page.evaluate(keys => {
+      for (const key of keys) localStorage.setItem(key, "protected fixture");
+      localStorage.setItem("clear-me", "site fixture");
+      localStorage.setItem("clear-me-too", "site fixture");
+    }, protectedKeys);
+    await u.click('[data-section="local"]');
+    assert.ok(!(await u.q("#mdt-app-table-wrap")).includes("protected fixture"));
+    page.once("dialog", dialog => dialog.accept());
+    await u.click("#mdt-app-toolbar button.danger");
+    assert.deepEqual(await page.evaluate(keys => keys.map(key => localStorage.getItem(key)), protectedKeys),
+      protectedKeys.map(() => "protected fixture"));
+    assert.deepEqual(await page.evaluate(() => ["clear-me", "clear-me-too"].map(key => localStorage.getItem(key))), [null, null]);
   });
 
   await scenario("Performance live FPS, timing, Device and interactive Guide", async () => {
@@ -1184,6 +1210,7 @@ try {
     await u.waitText("#p-ua", "Safari");
     await u.tab("guide");
     await u.waitText("#p-guide", "Welcome to Glow");
+    assert.ok((await u.q("#p-guide")).includes("FDS–4.5.2"));
     const intro = await u.q("#p-guide");
     await u.clickText("Next →", "#p-guide button");
     assert.notEqual(await u.q("#p-guide"), intro);
@@ -1346,6 +1373,9 @@ try {
     await launch(strict.page);
     await strictUI.run("2 + 2");
     await strictUI.waitText("#mdt-logwrap", "Content Security Policy blocked");
+    await strictUI.tab("guide");
+    await strictUI.waitText(".glow-heritage", "FDS–4.5.2");
+    await strict.page.waitForFunction(() => !glowPanel.querySelector(".glow-heritage img"));
     await strict.page.evaluate(() => history.pushState({}, "", "/strict?route=fixture"));
     assert.equal(new URL(strict.page.url()).searchParams.get("route"), "fixture");
     assert.deepEqual(strict.errors, []);

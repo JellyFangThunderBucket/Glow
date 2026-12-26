@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Glow
 // @namespace    Glow
-// @version      4.6.1
+// @version      4.6.2
 // @description  Glow developer tools for Safari
 // @match        http://*/*
 // @match        https://*/*
@@ -41,6 +41,7 @@ to remove all third-party dependencies and to provide a cleaner, fully native, a
 (() => {
 "use strict";
 if (window.top !== window || typeof window[Symbol.for("glow.safari.activate")] === "function") return;
+const glowBrand = {"signature":"FDS–4.5.2","light":"#2D4C68","dark":"#B3D0E8","laurel":"data:image/png;base64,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"};
 const glowDistribution = "userscript";
 /* Runs in the inspected page. This runtime has no extension APIs or native bridge. */
 const modules = Object.create(null);
@@ -448,24 +449,98 @@ function startNetworkCapture() {
   function requestBody(body, realm) {
     if (body instanceof realm.FormData) {
       const data = Object.create(null);
-      let length = 0;
-      for (const [name, value] of FormData.prototype.entries.call(body)) {
-        if (length >= bodyLimit) break;
-        const text = typeof value === "string" ? value.slice(0, 4096) : "[file: " + value.name.slice(0, 4096) + "]";
-        (data[name] ||= []).push(text);
-        length += name.length + text.length;
+      // Budget the actual serialized preview, including escaping and field delimiters.
+      let length = JSON.stringify({ kind: "form", data, truncated: false }).length;
+      let truncated = false;
+      let fields = 0;
+      for (const [name, value] of realm.FormData.prototype.entries.call(body)) {
+        if (++fields > 256 || name.length > bodyLimit - length) { truncated = true; break; }
+        const isText = typeof value === "string";
+        const raw = isText ? value : value.name;
+        const prefix = raw.slice(0, 4096);
+        const text = isText ? prefix : "[file: " + prefix + "]";
+        const existing = data[name];
+        const overhead = existing ? 1 : JSON.stringify(name).length + 3 + (fields > 1 ? 1 : 0);
+        const remaining = bodyLimit - length - overhead;
+        if (remaining < 2) { truncated = true; break; }
+        let end = text.length;
+        let size = JSON.stringify(text).length;
+        if (size > remaining) {
+          let low = 0, high = end;
+          while (low < high) {
+            const middle = Math.ceil((low + high) / 2);
+            if (JSON.stringify(text.slice(0, middle)).length <= remaining) low = middle;
+            else high = middle - 1;
+          }
+          end = low;
+          size = JSON.stringify(text.slice(0, end)).length;
+        }
+        (data[name] ||= []).push(text.slice(0, end));
+        length += overhead + size;
+        truncated ||= raw.length > prefix.length || end < text.length;
+        if (end < text.length) break;
       }
-      return { kind: "form", data, truncated: length >= bodyLimit };
+      return { kind: "form", data, truncated };
     }
     if (realm.ArrayBuffer?.isView(body) || realm.ArrayBuffer && body instanceof realm.ArrayBuffer ||
         realm.Blob && body instanceof realm.Blob) {
       return { kind: "binary", data: "Binary payload · " + (body.byteLength ?? body.size) + " bytes" };
     }
-    if (body instanceof realm.URLSearchParams) body = URLSearchParams.prototype.toString.call(body);
+    if (body instanceof realm.URLSearchParams) {
+      let data = "";
+      for (const [name, value] of realm.URLSearchParams.prototype.entries.call(body)) {
+        const remaining = bodyLimit - data.length;
+        // Serialize only enough of this pair to know the retained prefix.
+        const pair = (data ? "&" : "") + new realm.URLSearchParams([[name.slice(0, remaining + 1), value.slice(0, remaining + 1)]]);
+        if (pair.length > remaining) return { kind: "raw", data: data + pair.slice(0, remaining), truncated: true };
+        data += pair;
+      }
+      return { kind: "raw", data, truncated: false };
+    }
     if (typeof body === "string") {
       return { kind: "raw", data: body.slice(0, bodyLimit), truncated: body.length > bodyLimit };
     }
     return null;
+  }
+
+  async function readBody(stream, onTimeout) {
+    const reader = stream.getReader();
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+      clearTimeout(timeout);
+      readers.delete(stop);
+      // The clone's cancellation promise can wait for the application's branch.
+      // Free our slot immediately, without awaiting or touching that branch.
+      void reader.cancel().catch(() => {});
+    };
+    const timeout = setTimeout(() => {
+      stop();
+      onTimeout?.();
+    }, 10000);
+    readers.add(stop);
+    try {
+      const decoder = new TextDecoder();
+      let length = 0;
+      let body = "";
+      while (!stopped) {
+        const { done, value } = await reader.read();
+        if (stopped) return null;
+        if (done) return { body: body + decoder.decode(), truncated: false };
+        const remaining = bodyLimit - length;
+        body += decoder.decode(value.subarray(0, remaining), { stream: true });
+        if (value.length > remaining) return { body, truncated: true };
+        length += value.length;
+      }
+      return null;
+    } finally {
+      if (!stopped) stop();
+      reader.releaseLock();
+    }
+  }
+
+  function stopReaders() {
+    for (const stop of readers) stop();
   }
 
   function saveBody(entry, body, truncated) {
@@ -473,7 +548,7 @@ function startNetworkCapture() {
     dropBody(entry.id);
     const bytes = body.length * 2;
     retainedBytes += bytes;
-    responses.set(entry.id, { body, bytes, mime: entry.mime, note: truncated ? "Body preview truncated at the capture limit." : "" });
+    responses.set(entry.id, { body, bytes, mime: entry.mime, truncated, note: truncated ? "Body preview truncated at the capture limit." : "" });
     entry.hasBody = true;
     record(entry);
     trimBodies();
@@ -497,34 +572,17 @@ function startNetworkCapture() {
       record(entry);
       return;
     }
-    let reader;
-    try { reader = response.clone().body.getReader(); }
+    let stream;
+    try { stream = response.clone().body; }
     catch { entry.bodyReason = "Response stream could not be cloned."; record(entry); return; }
-    let timedOut = false;
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      if (entries.has(entry.id)) {
+    void readBody(stream, () => {
+      if (entry.generation === generation && entries.has(entry.id)) {
         entry.bodyReason = "Body capture timed out. The application stream was left open.";
         record(entry);
       }
-      void reader.cancel().catch(() => {});
-    }, 10000);
-    readers.add(reader);
-    void (async () => {
-      const decoder = new TextDecoder();
-      let length = 0;
-      let text = "";
-      try {
-        while (length < bodyLimit && enabled && entry.generation === generation) {
-          const { done, value } = await reader.read();
-          if (done) { if (!timedOut) saveBody(entry, text + decoder.decode(), false); return; }
-          text += decoder.decode(value.subarray(0, bodyLimit - length), { stream: true });
-          length += value.length;
-        }
-        if (length >= bodyLimit) saveBody(entry, text + decoder.decode(), true);
-      } catch { /* A cancelled or unreadable body does not affect the page branch. */ }
-      finally { clearTimeout(timeout); readers.delete(reader); void reader.cancel().catch(() => {}); }
-    })();
+    }).then(result => {
+      if (result) saveBody(entry, result.body, result.truncated);
+    }).catch(() => { /* An unreadable body does not affect the page branch. */ });
   }
 
   function describeFetch(args, started, realm) {
@@ -900,12 +958,20 @@ function startNetworkCapture() {
     preservable: () => [...entries.values()].slice(-250).map(({ id, url, method, type, t0, status, size, dur }) =>
       ({ id, url: maskURL(url, true), method, type, t0, status, size, dur })),
     body: id => responses.get(id),
+    readBody,
     setBodyBudget(mib) {
       if (![1, 2, 4].includes(mib)) return;
       maxBodyBytes = mib * 1024 * 1024;
       trimBodies();
     },
-    clear() { generation++; entries.clear(); responses.clear(); payloads.clear(); retainedBytes = 0; updates.clear(); evicted.clear(); matches.clear(); },
+    clear() {
+      generation++;
+      stopReaders();
+      clearTimeout(timer);
+      timer = null;
+      entries.clear(); responses.clear(); payloads.clear(); retainedBytes = 0;
+      updates.clear(); evicted.clear(); matches.clear();
+    },
     setEnabled(value) {
       if (enabled === value) return;
       enabled = value;
@@ -919,8 +985,7 @@ function startNetworkCapture() {
         frameScanTimer = null;
         for (const control of waiters) control.abort();
         waiters.clear();
-        for (const reader of readers) void reader.cancel().catch(() => {});
-        readers.clear();
+        stopReaders();
         clearTimeout(timer);
         timer = null;
         updates.clear();
@@ -1451,16 +1516,37 @@ function showPageMenu(target, x, y) {
 
 /* Data extraction shared by the panel and either page-world distribution. */
 const noGraphQLOperations = Object.freeze([]);
+// GraphQL ignores BOM, whitespace, commas and line comments between tokens.
+function graphQLOperationHeader(query) {
+  const ignored = /(?:[\uFEFF \t\r\n,]|#[^\r\n]*)*/y;
+  const name = /[_A-Za-z][_A-Za-z0-9]*/y;
+  let at = 0;
+  function skip() { ignored.lastIndex = at; ignored.exec(query); at = ignored.lastIndex; }
+  function word() {
+    name.lastIndex = at;
+    const token = name.exec(query)?.[0] || "";
+    at += token.length;
+    return token;
+  }
+  skip();
+  if (query[at] === "{") return { type: "query", name: "" };
+  const type = word();
+  if (!["query", "mutation", "subscription"].includes(type)) return null;
+  skip();
+  const operationName = word();
+  skip();
+  return ["(", "@", "{"].includes(query[at]) ? { type, name: operationName } : null;
+}
 function observedGraphQLOperations(body, url) {
   // Attach a label only when the request exposes a GraphQL-over-HTTP envelope.
   function operation(value) {
     if (!value || typeof value !== "object") return null;
-    const query = typeof value.query === "string" ? value.query.trimStart() : "";
-    const match = /^(query|mutation|subscription)\b\s*([_A-Za-z]\w*)?|^(\{)/.exec(query);
+    const query = typeof value.query === "string" ? value.query : "";
+    const match = graphQLOperationHeader(query);
     const persisted = Boolean(value.extensions?.persistedQuery?.sha256Hash);
     if (!match && !persisted) return null;
-    const named = typeof value.operationName === "string" ? value.operationName : match?.[2];
-    return { type: match?.[1] || (match?.[3] ? "query" : ""), name: /^[_A-Za-z]\w{0,127}$/.test(named || "") ? named : "", persisted };
+    const named = typeof value.operationName === "string" ? value.operationName : match?.name;
+    return { type: match?.type || "", name: /^[_A-Za-z]\w{0,127}$/.test(named || "") ? named : "", persisted };
   }
   if (body?.kind === "raw" && !body.truncated && body.data.length <= 131072 && /^\s*[\[{]/.test(body.data)) {
     try {
@@ -8685,7 +8771,7 @@ function mountPanel() {
 /* Glow panel, adapted from MobiDevTools 4.5.2 (MIT). */
 (function () {
   "use strict";
-  const MDT_VERSION = "4.6.1";
+  const MDT_VERSION = "4.6.2";
   const PANEL_T0 = Date.now();
 
   /* ═══════════════════════════════════════════════════════════
@@ -8706,7 +8792,9 @@ function mountPanel() {
   HOST.style.setProperty("all", "initial", "important");
   HOST.style.setProperty("display", "contents", "important");
   const SHADOW = HOST.attachShadow({ mode: "closed" });
-  installStyle(SHADOW, modules.MDT_STYLES(IS_MOBILE, IS_IOS).replace(/:root\s*\{/g, ":host {") + workspaceCSS);
+  installStyle(SHADOW, modules.MDT_STYLES(IS_MOBILE, IS_IOS).replace(/:root\s*\{/g, ":host {") + workspaceCSS + `
+    .glow-heritage { color:${glowBrand.dark}; }
+    :host([data-glow-theme="light"]) .glow-heritage { color:${glowBrand.light}; }`);
   /* Shadow-aware lookups for code that used document.* on our own UI */
   const $q = (sel) => SHADOW.querySelector(sel);
   const isToolNode = node => node?.matches?.(glowSurfaceSelector);
@@ -12460,7 +12548,7 @@ function closeDevTools(silent) {
       if (n.reqBody) {
         any = true;
         if (n.reqBody.kind === "form") {
-          dsec("Form Data");
+          dsec("Form Data" + (n.reqBody.truncated ? " (truncated)" : ""));
           Object.keys(n.reqBody.data).forEach(function (k) { [].concat(n.reqBody.data[k]).forEach(function (v) { drow(k, v); }); });
         } else if (n.reqBody.kind === "raw") {
           dsec("Request Payload" + (n.reqBody.truncated ? " (truncated)" : ""));
@@ -12515,7 +12603,7 @@ function closeDevTools(silent) {
               netDetBody.appendChild(img);
               return;
             }
-            const result = await refetch(entry);
+            const result = await refetch(entry, current);
             if (!current()) return;
             if (result.body == null) {
               failure = note(result.note || "Safari did not expose a readable response.");
@@ -12576,33 +12664,24 @@ function closeDevTools(silent) {
       pre.appendChild(ln);
     });
     box.appendChild(pre);
-    if (big || lines.length > 5000) box.appendChild(el("div", "mdt-net-note")).textContent = "Response truncated in the viewer. Use “Copy” for the full text.";
+    if (big || lines.length > 5000) box.appendChild(el("div", "mdt-net-note")).textContent = "Display shortened. Copy to get the full captured preview.";
     const cp = el("button", "mdt-chip"); cp.textContent = "Copy response"; cp.addEventListener("click", async () => { if (await copyText(txt)) cp.textContent = "✓ Copied"; });
     netDetBody.appendChild(cp);
     netDetBody.appendChild(box);
   }
-  async function refetch(entry) {
+  async function refetch(entry, current) {
     try {
       const response = await modules.network.fetch(entry.url, {
         cache: "force-cache", credentials: mdtCred(entry.url), signal: AbortSignal.timeout?.(12000),
       });
       if (!response.ok) throw new Error("HTTP " + response.status);
       if (!response.body) return { body: null, note: "Safari did not expose a readable response." };
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      const limit = 128 * 1024;
-      let size = 0, body = "", truncated = false;
-      try {
-        while (size < limit) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          body += decoder.decode(value.subarray(0, limit - size), { stream: true });
-          size += value.length;
-        }
-        if (size >= limit) truncated = true;
-      } finally { void reader.cancel().catch(() => {}); }
-      return { body: body + decoder.decode(), mime: response.headers.get("content-type"),
-        note: "Loaded again. This is a new read, not the original response." + (truncated ? " Showing up to 128 KiB." : "") };
+      if (!current()) { void response.body.cancel().catch(() => {}); return { body: null }; }
+      const result = await modules.network.readBody(response.body);
+      if (!result) return { body: null, note: "The resource preview was canceled or timed out." };
+      return { ...result, mime: response.headers.get("content-type"),
+        note: "Loaded again. This is a new read, not the original response." +
+          (result.truncated ? " Body preview truncated at the capture limit." : "") };
     } catch (error) { return { body: null, note: "Could not load the resource: " + error.message }; }
   }
 
@@ -12701,7 +12780,7 @@ function closeDevTools(silent) {
         _glow: { methodUnavailable: !n.method, statusUnavailable: n.status == null, source: n.source || n.type, timingSource: n.timingSource, transferSize: n.size,
           requestHeadersUnavailable: n.reqHeaders == null, responseHeadersUnavailable: n.resHeaders == null,
           requestBodyState: n.reqBody ? (n.reqBody.truncated ? "truncated" : "captured") : n.bodyKnown ? "empty" : "unavailable",
-          responseBodyState: response ? (response.note ? "truncated" : "captured") : "unavailable",
+          responseBodyState: response ? (response.truncated ? "truncated" : "captured") : "unavailable",
           requestBodyReason: n.requestBodyReason, responseBodyReason: n.bodyReason,
           observation: n.observedState, serviceWorker: n.serviceWorker, frames: n.frames },
       };
@@ -16593,7 +16672,7 @@ function renderWorkspaceTree(ws, container) {
     inp.addEventListener("blur", function () { finish(true); });
   }
   function isGlowStorageKey(store, key) {
-    return key.startsWith(store === sessionStorage ? "glow:" : snippetKeyPrefix);
+    return key.startsWith("glow:");
   }
   function loadKeyValueStore(name, store) {
     const rows = [];
@@ -16985,7 +17064,8 @@ function renderWorkspaceTree(ws, container) {
     try {
       if (id === "local" || id === "session") {
         const store = id === "local" ? localStorage : sessionStorage;
-        for (const key of Object.keys(store)) if (!isGlowStorageKey(store, key)) store.removeItem(key);
+        const keys = Array.from({ length: store.length }, (_, index) => store.key(index));
+        for (const key of keys) if (key != null && !isGlowStorageKey(store, key)) store.removeItem(key);
       } else if (id === "cookies") {
         for (const name of new Set(visibleCookies().map(cookie => cookie.name))) deleteVisibleCookie(name);
         if (visibleCookies().length) throw new Error("Some cookies could not be removed.");
@@ -17107,7 +17187,16 @@ function renderWorkspaceTree(ws, container) {
     counter.appendChild(stLabel); counter.appendChild(dots); wrap.appendChild(counter);
     var supportRow = el("div");
     supportRow.style.cssText = "text-align:center;padding:4px 14px 0;flex-shrink:0;";
-    supportRow.appendChild(support); wrap.appendChild(supportRow);
+    const heritage = sp("glow-heritage");
+    const laurel = el("img");
+    laurel.alt = "";
+    laurel.addEventListener("error", () => laurel.remove(), { once: true });
+    laurel.src = glowBrand.laurel;
+    heritage.style.cssText = "display:inline-flex;align-items:center;gap:4px;padding-inline:4px;vertical-align:middle;" +
+      "font:600 12px var(--ui);letter-spacing:.04em;";
+    laurel.style.cssText = "width:17px;height:17px;object-fit:contain;margin-inline:2px;";
+    heritage.append(laurel, tx(glowBrand.signature));
+    supportRow.append(support, heritage); wrap.appendChild(supportRow);
 
     /* ── Main card ── */
     var card = el("div");

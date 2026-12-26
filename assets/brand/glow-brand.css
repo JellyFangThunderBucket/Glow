@@ -1,0 +1,17 @@
+/* Glow identity tokens. Scope inside Glow chrome/shadow root, never host page. */
+:host, [data-glow-brand] {
+  --glow-brand-steel: #5983A9;
+  --glow-brand-ivory: #F8E8D8;
+  --glow-brand-titanium: #C5B8A6;
+  --glow-brand-light: #FEF2E8;
+  --glow-brand-shadow: #8C7665;
+  --glow-brand-deep-steel: #2D4C68;
+  --glow-brand-midnight: #203345;
+  --glow-brand-ice: #B3D0E8;
+  --glow-brand-porcelain: #F7F4EF;
+  --glow-brand-ink: #172A3A;
+  --glow-brand-halo: 0 0 12px rgba(254, 242, 232, .16);
+  --glow-brand-signature-font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --glow-brand-signature-size: 12px;
+  --glow-brand-signature-tracking: .04em;
+}

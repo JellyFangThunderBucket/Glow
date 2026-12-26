@@ -134,24 +134,98 @@ function startNetworkCapture() {
   function requestBody(body, realm) {
     if (body instanceof realm.FormData) {
       const data = Object.create(null);
-      let length = 0;
-      for (const [name, value] of FormData.prototype.entries.call(body)) {
-        if (length >= bodyLimit) break;
-        const text = typeof value === "string" ? value.slice(0, 4096) : "[file: " + value.name.slice(0, 4096) + "]";
-        (data[name] ||= []).push(text);
-        length += name.length + text.length;
+      // Budget the actual serialized preview, including escaping and field delimiters.
+      let length = JSON.stringify({ kind: "form", data, truncated: false }).length;
+      let truncated = false;
+      let fields = 0;
+      for (const [name, value] of realm.FormData.prototype.entries.call(body)) {
+        if (++fields > 256 || name.length > bodyLimit - length) { truncated = true; break; }
+        const isText = typeof value === "string";
+        const raw = isText ? value : value.name;
+        const prefix = raw.slice(0, 4096);
+        const text = isText ? prefix : "[file: " + prefix + "]";
+        const existing = data[name];
+        const overhead = existing ? 1 : JSON.stringify(name).length + 3 + (fields > 1 ? 1 : 0);
+        const remaining = bodyLimit - length - overhead;
+        if (remaining < 2) { truncated = true; break; }
+        let end = text.length;
+        let size = JSON.stringify(text).length;
+        if (size > remaining) {
+          let low = 0, high = end;
+          while (low < high) {
+            const middle = Math.ceil((low + high) / 2);
+            if (JSON.stringify(text.slice(0, middle)).length <= remaining) low = middle;
+            else high = middle - 1;
+          }
+          end = low;
+          size = JSON.stringify(text.slice(0, end)).length;
+        }
+        (data[name] ||= []).push(text.slice(0, end));
+        length += overhead + size;
+        truncated ||= raw.length > prefix.length || end < text.length;
+        if (end < text.length) break;
       }
-      return { kind: "form", data, truncated: length >= bodyLimit };
+      return { kind: "form", data, truncated };
     }
     if (realm.ArrayBuffer?.isView(body) || realm.ArrayBuffer && body instanceof realm.ArrayBuffer ||
         realm.Blob && body instanceof realm.Blob) {
       return { kind: "binary", data: "Binary payload · " + (body.byteLength ?? body.size) + " bytes" };
     }
-    if (body instanceof realm.URLSearchParams) body = URLSearchParams.prototype.toString.call(body);
+    if (body instanceof realm.URLSearchParams) {
+      let data = "";
+      for (const [name, value] of realm.URLSearchParams.prototype.entries.call(body)) {
+        const remaining = bodyLimit - data.length;
+        // Serialize only enough of this pair to know the retained prefix.
+        const pair = (data ? "&" : "") + new realm.URLSearchParams([[name.slice(0, remaining + 1), value.slice(0, remaining + 1)]]);
+        if (pair.length > remaining) return { kind: "raw", data: data + pair.slice(0, remaining), truncated: true };
+        data += pair;
+      }
+      return { kind: "raw", data, truncated: false };
+    }
     if (typeof body === "string") {
       return { kind: "raw", data: body.slice(0, bodyLimit), truncated: body.length > bodyLimit };
     }
     return null;
+  }
+
+  async function readBody(stream, onTimeout) {
+    const reader = stream.getReader();
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+      clearTimeout(timeout);
+      readers.delete(stop);
+      // The clone's cancellation promise can wait for the application's branch.
+      // Free our slot immediately, without awaiting or touching that branch.
+      void reader.cancel().catch(() => {});
+    };
+    const timeout = setTimeout(() => {
+      stop();
+      onTimeout?.();
+    }, 10000);
+    readers.add(stop);
+    try {
+      const decoder = new TextDecoder();
+      let length = 0;
+      let body = "";
+      while (!stopped) {
+        const { done, value } = await reader.read();
+        if (stopped) return null;
+        if (done) return { body: body + decoder.decode(), truncated: false };
+        const remaining = bodyLimit - length;
+        body += decoder.decode(value.subarray(0, remaining), { stream: true });
+        if (value.length > remaining) return { body, truncated: true };
+        length += value.length;
+      }
+      return null;
+    } finally {
+      if (!stopped) stop();
+      reader.releaseLock();
+    }
+  }
+
+  function stopReaders() {
+    for (const stop of readers) stop();
   }
 
   function saveBody(entry, body, truncated) {
@@ -159,7 +233,7 @@ function startNetworkCapture() {
     dropBody(entry.id);
     const bytes = body.length * 2;
     retainedBytes += bytes;
-    responses.set(entry.id, { body, bytes, mime: entry.mime, note: truncated ? "Body preview truncated at the capture limit." : "" });
+    responses.set(entry.id, { body, bytes, mime: entry.mime, truncated, note: truncated ? "Body preview truncated at the capture limit." : "" });
     entry.hasBody = true;
     record(entry);
     trimBodies();
@@ -183,34 +257,17 @@ function startNetworkCapture() {
       record(entry);
       return;
     }
-    let reader;
-    try { reader = response.clone().body.getReader(); }
+    let stream;
+    try { stream = response.clone().body; }
     catch { entry.bodyReason = "Response stream could not be cloned."; record(entry); return; }
-    let timedOut = false;
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      if (entries.has(entry.id)) {
+    void readBody(stream, () => {
+      if (entry.generation === generation && entries.has(entry.id)) {
         entry.bodyReason = "Body capture timed out. The application stream was left open.";
         record(entry);
       }
-      void reader.cancel().catch(() => {});
-    }, 10000);
-    readers.add(reader);
-    void (async () => {
-      const decoder = new TextDecoder();
-      let length = 0;
-      let text = "";
-      try {
-        while (length < bodyLimit && enabled && entry.generation === generation) {
-          const { done, value } = await reader.read();
-          if (done) { if (!timedOut) saveBody(entry, text + decoder.decode(), false); return; }
-          text += decoder.decode(value.subarray(0, bodyLimit - length), { stream: true });
-          length += value.length;
-        }
-        if (length >= bodyLimit) saveBody(entry, text + decoder.decode(), true);
-      } catch { /* A cancelled or unreadable body does not affect the page branch. */ }
-      finally { clearTimeout(timeout); readers.delete(reader); void reader.cancel().catch(() => {}); }
-    })();
+    }).then(result => {
+      if (result) saveBody(entry, result.body, result.truncated);
+    }).catch(() => { /* An unreadable body does not affect the page branch. */ });
   }
 
   function describeFetch(args, started, realm) {
@@ -586,12 +643,20 @@ function startNetworkCapture() {
     preservable: () => [...entries.values()].slice(-250).map(({ id, url, method, type, t0, status, size, dur }) =>
       ({ id, url: maskURL(url, true), method, type, t0, status, size, dur })),
     body: id => responses.get(id),
+    readBody,
     setBodyBudget(mib) {
       if (![1, 2, 4].includes(mib)) return;
       maxBodyBytes = mib * 1024 * 1024;
       trimBodies();
     },
-    clear() { generation++; entries.clear(); responses.clear(); payloads.clear(); retainedBytes = 0; updates.clear(); evicted.clear(); matches.clear(); },
+    clear() {
+      generation++;
+      stopReaders();
+      clearTimeout(timer);
+      timer = null;
+      entries.clear(); responses.clear(); payloads.clear(); retainedBytes = 0;
+      updates.clear(); evicted.clear(); matches.clear();
+    },
     setEnabled(value) {
       if (enabled === value) return;
       enabled = value;
@@ -605,8 +670,7 @@ function startNetworkCapture() {
         frameScanTimer = null;
         for (const control of waiters) control.abort();
         waiters.clear();
-        for (const reader of readers) void reader.cancel().catch(() => {});
-        readers.clear();
+        stopReaders();
         clearTimeout(timer);
         timer = null;
         updates.clear();
