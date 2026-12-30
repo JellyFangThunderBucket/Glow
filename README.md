@@ -14,7 +14,7 @@ The userscript contains its own code and styles. Installation uses the Userscrip
 
 Install the optional [Glow Changes companion userscript](https://raw.githubusercontent.com/JellyFangThunderBucket/Glow/main/companions/Glow-Changes.user.js) to add a CSS override editor and a before-and-after log for inline style and class changes. [Companion guide](companions/README.md)
 
-Open **Panels (⋮) → Theme** to switch between the default **Glow** brand theme, **Glow Dark**, **Dracula**, and **Chrome DevTools Light**. Glow remembers the choice when you reload the site in the same Safari tab.
+Open **Panels (⋮) → Theme** to switch between the default **Glow** brand theme, **Glow Dark**, **Dracula**, **Pixel**, and **Chrome DevTools Light**. Glow remembers the choice when you reload the site in the same Safari tab. Pixel uses a locally bundled Pixelify Sans face, stepped corners, and the dusk harbor scene.
 
 Tap the **square beside minimize** to fill Safari’s visible page area. Tap the overlapping squares to restore your docked height. In **Sources → Snippets**, tap the code to edit it above the keyboard.
 

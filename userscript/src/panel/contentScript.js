@@ -24,7 +24,8 @@
   const SHADOW = HOST.attachShadow({ mode: "closed" });
   installStyle(SHADOW, modules.MDT_STYLES(IS_MOBILE, IS_IOS).replace(/:root\s*\{/g, ":host {") + workspaceCSS + `
     .glow-heritage { color:${glowBrand.dark}; }
-    :host([data-glow-theme="light"]) .glow-heritage { color:${glowBrand.light}; }`);
+    :host([data-glow-theme="light"]) .glow-heritage { color:${glowBrand.light}; }
+    :host([data-glow-theme="pixel"]) .glow-heritage { color:${glowBrand.light}; }`);
   /* Shadow-aware lookups for code that used document.* on our own UI */
   const $q = (sel) => SHADOW.querySelector(sel);
   const isToolNode = node => node?.matches?.(glowSurfaceSelector);
@@ -8383,13 +8384,13 @@ function renderWorkspaceTree(ws, container) {
     var step = GUIDE_STEPS[guideStep] || GUIDE_STEPS[0];
 
     /* ── Outer wrapper ── */
-    var wrap = el("div");
+    var wrap = el("div", "mdt-guide-stage");
     wrap.style.cssText = "display:flex;flex-direction:column;height:100%;background:var(--bg);";
 
     /* ── Progress bar ── */
-    var progBar = el("div");
+    var progBar = el("div", "mdt-guide-meter");
     progBar.style.cssText = "height:3px;background:var(--bg3);flex-shrink:0;";
-    var progFill = el("div");
+    var progFill = el("div", "mdt-guide-meter-fill");
     progFill.style.cssText = "height:100%;background:var(--acc);transition:width .4s ease;width:"+(Math.round((guideStep+1)/total*100))+"%";
     progBar.appendChild(progFill); wrap.appendChild(progBar);
 
@@ -8400,7 +8401,7 @@ function renderWorkspaceTree(ws, container) {
     stLabel.textContent = "STEP "+(guideStep+1)+" OF "+total;
     var dots = el("div"); dots.style.cssText="display:flex;gap:4px;";
     for (var di=0;di<total;di++){
-      var dot=el("div");
+      var dot=el("div", "mdt-guide-dot"+(di===guideStep?" on":di<guideStep?" done":""));
       dot.style.cssText="width:"+(di===guideStep?"16":"5")+"px;height:5px;border-radius:3px;background:"+(di===guideStep?"var(--acc)":di<guideStep?"var(--grn)":"var(--bg3)")+";transition:all .3s;cursor:pointer;";
       (function(idx){ dot.addEventListener("click",function(){ guideStep=idx; renderGuide(); }); })(di);
       dots.appendChild(dot);
@@ -8426,17 +8427,17 @@ function renderWorkspaceTree(ws, container) {
     supportRow.append(support, heritage); wrap.appendChild(supportRow);
 
     /* ── Main card ── */
-    var card = el("div");
+    var card = el("div", "mdt-guide-card");
     card.style.cssText = "flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px 20px;text-align:center;min-height:0;";
 
     /* Icon with animated circle */
-    var iconWrap = el("div");
+    var iconWrap = el("div", "mdt-guide-mark");
     iconWrap.style.cssText = "width:72px;height:72px;border-radius:50%;background:rgba(var(--glow-accent-rgb, 86,156,214),.1);border:2px solid rgba(var(--glow-accent-rgb, 86,156,214),.3);display:flex;align-items:center;justify-content:center;margin:0 auto 14px;animation:mdt-icon-in .4s ease;";
     var iconEl = el("div"); iconEl.style.cssText="font-size:32px;line-height:1;"; iconEl.textContent=step.icon;
     iconWrap.appendChild(iconEl); card.appendChild(iconWrap);
 
     /* Title */
-    var titleEl = el("div"); titleEl.style.cssText="font-size:16px;font-weight:700;color:var(--wht);font-family:var(--ui);margin-bottom:4px;";
+    var titleEl = el("div", "mdt-guide-name"); titleEl.style.cssText="font-size:16px;font-weight:700;color:var(--wht);font-family:var(--ui);margin-bottom:4px;";
     titleEl.textContent = step.title; card.appendChild(titleEl);
 
     /* Subtitle */
@@ -8456,11 +8457,11 @@ function renderWorkspaceTree(ws, container) {
     wrap.appendChild(card);
 
     /* ── Bottom nav ── */
-    var nav = el("div");
+    var nav = el("div", "mdt-guide-nav");
     nav.style.cssText = "display:flex;align-items:center;gap:8px;padding:10px 14px;border-top:1px solid var(--bdr);background:var(--bg1);flex-shrink:0;";
 
     /* Prev */
-    var prevBtn = el("button");
+    var prevBtn = el("button", "mdt-guide-back");
     prevBtn.style.cssText = "background:var(--bg3);border:1px solid var(--bdr);color:var(--wht);border-radius:4px;padding:7px 14px;font-size:12px;font-family:var(--ui);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:opacity .15s;"+(guideStep===0?"opacity:.3;pointer-events:none;":"");
     prevBtn.textContent = "← Back";
     prevBtn.addEventListener("click",function(){ if(guideStep>0){guideStep--;renderGuide();} });
@@ -8468,7 +8469,7 @@ function renderWorkspaceTree(ws, container) {
 
     /* Try it / action button */
     if (step.action) {
-      var tryBtn = el("button");
+      var tryBtn = el("button", "mdt-guide-try");
       tryBtn.style.cssText = "background:rgba(var(--glow-accent-rgb, 86,156,214),.12);border:1px solid rgba(var(--glow-accent-rgb, 86,156,214),.3);color:var(--acc);border-radius:4px;padding:7px 14px;font-size:12px;font-family:var(--ui);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:all .15s;flex:1;";
       tryBtn.textContent = "▶ Try it";
       tryBtn.addEventListener("mouseenter",function(){ tryBtn.style.background="rgba(var(--glow-accent-rgb, 86,156,214),.2)"; });
@@ -8485,7 +8486,7 @@ function renderWorkspaceTree(ws, container) {
     }
 
     /* Next / Finish */
-    var nextBtn = el("button");
+    var nextBtn = el("button", "mdt-guide-next");
     var isLast = guideStep === total-1;
     nextBtn.style.cssText = "background:var(--acc);border:none;color:var(--glow-on-fill, #1e1e1e);border-radius:4px;padding:7px 18px;font-size:12px;font-weight:700;font-family:var(--ui);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:opacity .15s;";
     nextBtn.textContent = isLast ? "🎉 Finish" : "Next →";
