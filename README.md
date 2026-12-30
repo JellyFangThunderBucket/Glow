@@ -6,7 +6,7 @@
 
 ## Get Glow
 
-- **[Safari extension IPA for iOS 18+](https://github.com/JellyFangThunderBucket/Glow/actions/runs/52678501586)** · Current 4.6.3 build with the Pixel theme. Sign in to GitHub and download **Glow-unsigned-iOS**. [Earlier public 4.6.3 build](https://github.com/JellyFangThunderBucket/Glow/releases/tag/v4.6.3).
+- **[Unsigned Safari extension IPA for iOS 18+](https://github.com/JellyFangThunderBucket/Glow/releases/latest)** · The release includes the IPA and its SHA-256 checksum.
 - **[Standalone userscript](https://raw.githubusercontent.com/JellyFangThunderBucket/Glow/main/Glow.user.js)** · Runs in the [Userscripts Safari extension](https://apps.apple.com/app/userscripts/id1463298887) and opens with **Option/Alt + Shift + G**. For touch-only access, use the native extension.
 
 <a id="install-the-453-userscript-on-iphone"></a>
