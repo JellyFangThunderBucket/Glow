@@ -313,12 +313,25 @@ try {
       assert.deepEqual(await themedPage.evaluate(picker => {
         const select = glowPanel.querySelector(picker);
         return [select.value, [...select.options].map(option => option.textContent)];
-      }, picker), ["glow", ["Glow", "Glow Dark", "Dracula", "Chrome DevTools Light"]]);
+      }, picker), ["glow", ["Glow", "Glow Dark", "Dracula", "Pixel", "Chrome DevTools Light"]]);
       assert.deepEqual(await readColors(), ["rgb(32, 51, 69)", "dark", "rgb(179, 208, 232)"]);
       await choose("dark");
       assert.deepEqual(await readColors(), ["rgb(30, 30, 30)", "dark", "rgb(86, 156, 214)"]);
       await choose("dracula");
       assert.deepEqual(await readColors(), ["rgb(40, 42, 54)", "dark", "rgb(255, 121, 198)"]);
+      await choose("pixel");
+      assert.deepEqual(await readColors(), ["rgb(247, 244, 239)", "light", "rgb(26, 79, 134)"]);
+      assert.deepEqual(await themedPage.evaluate(() => {
+        const root = glowPanel.querySelector("#mdt-root");
+        const menu = glowPanel.querySelector("#mdt-tabmenu");
+        return [
+          getComputedStyle(root).borderTopWidth,
+          getComputedStyle(menu).borderRadius,
+          getComputedStyle(root, "::before").backgroundImage.includes("data:image/png"),
+          getComputedStyle(glowPanel.querySelector(".mdt-tab")).fontFamily.includes("GlowPixel"),
+          getComputedStyle(glowPanel.querySelector("#mdt-logwrap")).fontFamily.includes("GlowPixel"),
+        ];
+      }), ["2px", "0px", true, true, false]);
       await choose("light");
       assert.deepEqual(await readColors(), ["rgb(255, 255, 255)", "light", "rgb(170, 13, 145)"]);
       assert.deepEqual(await pageColors(), initialPageColors);
