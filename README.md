@@ -1,4 +1,21 @@
-<img src="assets/brand/glow-readme.png" width="120" alt="Glow">
+<p align="center">
+  <img src="assets/brand/glow-readme.png" width="120" alt="Glow">
+</p>
+
+<p align="center">
+  <a href="https://apps.apple.com/app/userscripts/id1463298887">
+    <img src="https://img.shields.io/badge/Safari-Extension-006CFF?style=flat-square&logo=safari&logoColor=white">
+  </a>
+  <a href="https://raw.githubusercontent.com/JellyFangThunderBucket/Glow/main/Glow.user.js">
+    <img src="https://img.shields.io/badge/Userscript-Install-F7DF1E?style=flat-square&logo=javascript&logoColor=black">
+  </a>
+  <a href="https://github.com/JellyFangThunderBucket/Glow/releases/latest">
+    <img src="https://img.shields.io/badge/IPA-Download-8B5CF6?style=flat-square&logo=apple&logoColor=white">
+  </a>
+  <a href="https://github.com/JellyFangThunderBucket/Glow/releases/latest">
+    <img src="https://img.shields.io/github/v/release/JellyFangThunderBucket/Glow?style=flat-square&color=22C55E">
+  </a>
+</p>
 
 # Glow for Safari
 
